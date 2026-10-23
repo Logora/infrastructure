@@ -108,6 +108,7 @@ config:
     # ── Limites runtime ──────────────────────────────────────────────
     # 12 runs actifs max, partagés entre l'UI et les automations. Au-delà,
     # l'agent-server répond 429 (pas de file d'attente native).
+    # Le défaut du serveur (variable retirée) est 10 : on reste explicite.
     - name: OH_MAX_CONCURRENT_RUNS
       value: "12"
     # Plafond propre au service automation : au-delà de 6 runs RUNNING, le
