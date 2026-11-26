@@ -1,6 +1,6 @@
 # OpenHands (Agent Canvas) on Kubernetes
 
-This folder contains everything needed to deploy **Agent Canvas 1.33.0** — the
+This folder contains everything needed to deploy **Agent Canvas 1.46.0** — the
 self-hosted, single-tenant OpenHands deployment (web UI + agent-server +
 automations in one all-in-one image) — on Kubernetes, protected in front by
 **oauth2-proxy** authenticating against a **GitHub organization**.
@@ -155,7 +155,7 @@ There is **no published Helm repo** — the chart lives in the OpenHands
 source tree. Clone it and install from the local path:
 
 ```bash
-git clone --branch v1.33.0 --depth 1 \
+git clone --branch v1.46.0 --depth 1 \
   https://github.com/OpenHands/OpenHands.git
 cd OpenHands
 
@@ -171,14 +171,21 @@ helm upgrade agent-canvas ./helm/agent-canvas \
   --namespace openhands --values /path/to/openhands/values.yaml
 ```
 
-> **Upgrading 1.32.0 → 1.33.0**: no database migration and no runtime change.
-> 1.33.0 ships the same `openhands-automation` 1.25.1 and
-> `openhands-agent-server` 1.58.1; the Helm chart templates and values are
-> identical, only `appVersion` moves. A backup of
-> `~/.openhands/automation/automations.db` (or a PVC snapshot) is still
-> recommended before any upgrade. Historical caveat: revision 034 was introduced
-> by 1.32.0, so rolling back below 1.31.0 requires restoring the pre-upgrade
-> database — `helm rollback` between 1.32.0 and 1.33.0 does not.
+> **Upgrading 1.33.0 → 1.46.0** (2026-11-26, rev 28) : no database
+> migration and no chart template change — `helm/agent-canvas` only moves
+> `appVersion` (verified by diff; `values.yaml` upstream is byte-identical,
+> only `NOTES.txt` wording changed). The image pins move to
+> `openhands-automation` 1.36.0, `openhands-agent-server` 1.64.1 and
+> extensions 0.44.0. The `automation_runs` schema keeps `status`,
+> `completed_at` and `created_at`, so the hourly `openhands-cleanup`
+> correlation query still applies. Notable entrypoint hardening in this
+> range (no env removed): preflight writability checks (fail fast),
+> `AUTOMATION_KV_SECRET` pinned in `automation-kv-secret.txt` on first
+> start (seeded with the session key — no rotation on upgrade), and the
+> session key is now passed via env instead of process args.
+> No PVC snapshot was taken (policy: snapshot only on breaking changes).
+> Historical caveat: revision 034 was introduced by 1.32.0, so rolling back
+> below 1.31.0 requires restoring the pre-upgrade database.
 
 ### 5. Deploy oauth2-proxy
 
