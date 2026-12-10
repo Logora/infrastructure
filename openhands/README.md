@@ -73,8 +73,8 @@ in the tree changed for 7 days; and every git repo inside it (root plus up to
 two levels, e.g. `api/`, `admin/`) is clean, has no stash, and has no local
 commit missing from all remotes. `finished`/`error`/`stuck` count as terminal
 (the SDK's `is_terminal()`), so `paused`/`idle`/`running` protect their dir.
-The job ships with `DRY_RUN=1`: it only prints the inventory. Check the log of
-a manual run before switching it to `DRY_RUN=0`.
+The job runs with `DRY_RUN=0` (real deletion) since the manual dry-run of
+2026-12-10 was reviewed. Set it back to `DRY_RUN=1` to only print the inventory.
 
 ## Prerequisites
 
