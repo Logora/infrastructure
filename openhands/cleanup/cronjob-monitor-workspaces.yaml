@@ -8,9 +8,9 @@
 # le script tourne DANS agent-canvas-0 et ne monte jamais le PVC depuis un
 # second pod (pas de contention SQLite/ext4).
 #
-# DRY_RUN=1 tant que la liste des ateliers supprimables n'a pas été relue :
-# le job ne fait alors qu'un inventaire. Passer à DRY_RUN=0 dans un second
-# commit une fois les logs du run manuel validés. Test :
+# DRY_RUN=0 depuis le 2026-12-10 : le run manuel en dry-run a été relu
+# (114 ateliers, 49 gardés, 65 supprimables, aucun travail non poussé).
+# Remettre "1" pour revenir à un simple inventaire. Test :
 # kubectl create job --from=cronjob/openhands-cleanup-monitor-workspaces \
 #   -n openhands openhands-cleanup-monitor-workspaces-manual
 apiVersion: batch/v1
@@ -57,10 +57,9 @@ spec:
               imagePullPolicy: IfNotPresent
               command: ["sh", "/scripts/local.sh"]
               env:
-                # 1 = inventaire seulement. Passer à "0" après validation
-                # des logs du run manuel.
+                # 0 = suppression réelle ; 1 = inventaire seulement.
                 - name: DRY_RUN
-                  value: "1"
+                  value: "0"
               volumeMounts:
                 - name: scripts
                   mountPath: /scripts
