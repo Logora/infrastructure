@@ -106,10 +106,18 @@ config:
           name: openhands-session-api
           key: sessionApiKey
     # ── Limites runtime ──────────────────────────────────────────────
-    # 6 runs actifs max, partagés entre l'UI et les automations. Au-delà,
+    # 12 runs actifs max, partagés entre l'UI et les automations. Au-delà,
     # l'agent-server répond 429 (pas de file d'attente native).
     - name: OH_MAX_CONCURRENT_RUNS
-      value: "6"
+      value: "12"
+    # Plafond propre au service automation : au-delà de 4 runs RUNNING, les
+    # runs PENDING restent en base et attendent un créneau libre (la table
+    # fait office de file). Évite que les automatisations saturent à elles
+    # seules les 12 créneaux de l'agent-server et prennent les 429.
+    # Un run ainsi différé plus de AUTOMATION_DEFER_MAX_AGE_SECONDS (6 h par
+    # défaut) finit SKIPPED.
+    - name: AUTOMATION_MAX_CONCURRENT_RUNS
+      value: "4"
     # Le bouton VS Code de l'UI n'est pas utilisé : on n'embarque pas
     # OpenVSCode Server dans le pod.
     - name: OH_ENABLE_VSCODE
@@ -160,8 +168,9 @@ config:
     # Ne pas passer keep_alive=true sur les automations.
     - name: AUTOMATION_WORKSPACE_RETENTION_SECONDS
       value: "600"
-    # Aligne le nombre de runs récupérés par poll sur OH_MAX_CONCURRENT_RUNS
-    # (6) : moins de tâches dispatchées qui repartent en 429.
+    # Runs récupérés par poll par le dispatcher. Inutile de le monter avec
+    # OH_MAX_CONCURRENT_RUNS (12) : AUTOMATION_MAX_CONCURRENT_RUNS (4) borne
+    # de toute façon les admissions par passe.
     - name: AUTOMATION_DISPATCHER_BATCH_SIZE
       value: "6"
 
