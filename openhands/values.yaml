@@ -105,6 +105,10 @@ config:
         secretKeyRef:
           name: openhands-session-api
           key: sessionApiKey
+    # Durée max d'un run d'automation (1 h). Valeur en production, ajoutée
+    # ici pour qu'un helm upgrade ne la supprime pas.
+    - name: AUTOMATION_MAX_RUN_DURATION
+      value: "3600"
     # ── Limites runtime ──────────────────────────────────────────────
     # 12 runs actifs max, partagés entre l'UI et les automations. Au-delà,
     # l'agent-server répond 429 (pas de file d'attente native).
@@ -165,7 +169,7 @@ config:
     # keep_alive=true. C'est le comportement voulu : les conversations
     # d'automation ne sont pas reprenables, seul leur texte est conservé par
     # l'automation `Nettoyage horaire conversations inactives`.
-    # 600 = 10 min de grâce après completed_at. Le sweep périodique du
+    # (600 donnerait 10 min de grâce après completed_at.) Le sweep périodique du
     # watchdog (toutes les 60 s, 50 runs par passe) supprime ensuite le
     # workspace d'un run terminal, y compris s'il est encore référencé par
     # une conversation : c'est volontaire, ces conversations ne sont pas
@@ -175,8 +179,10 @@ config:
     # workspaces antérieurs à 1.32.0 et ceux dont la ligne automation_runs
     # n'est pas exploitable (statut non terminal, base inaccessible).
     # Ne pas passer keep_alive=true sur les automations.
+    # Valeur en production : 0 (suppression dès que le run est terminal,
+    # sans délai de grâce). Alignée ici pour qu'un helm upgrade ne la change pas.
     - name: AUTOMATION_WORKSPACE_RETENTION_SECONDS
-      value: "600"
+      value: "0"
     # Runs récupérés par poll par le dispatcher. Inutile de le monter avec
     # OH_MAX_CONCURRENT_RUNS (12) : AUTOMATION_MAX_CONCURRENT_RUNS (6) borne
     # de toute façon les admissions par passe.
