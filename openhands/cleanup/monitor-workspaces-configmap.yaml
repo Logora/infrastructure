@@ -202,7 +202,11 @@ data:
 
 
     def git_problem(path):
-        """None si tous les dépôts sont propres et poussés, sinon la raison."""
+        """None si tous les dépôts sont propres et poussés, sinon la raison.
+
+        Tout code de retour inattendu (index corrompu, dépôt illisible,
+        timeout) est traité comme « on ne sait pas » : le dossier est gardé.
+        """
         for repo in git_repos(path):
             label = os.path.relpath(repo, path)
             label = "" if label == "." else " (%s)" % label
@@ -210,29 +214,39 @@ data:
             if code != 0:
                 return "git-illisible%s" % label
             code, _ = git(repo, "rev-parse", "--verify", "--quiet", "HEAD")
+            if code not in (0, 1):
+                return "git-illisible%s" % label
+            has_head = code == 0
+            code, status = git(repo, "status", "--porcelain")
             if code != 0:
+                return "git-illisible%s" % label
+            if status:
                 # Dépôt sans commit : un clone interrompu ne perd rien, mais
                 # des fichiers non commités sont du travail.
-                _, status = git(repo, "status", "--porcelain")
-                if status:
+                if not has_head:
                     return "git-fichiers-non-commites%s" % label
-                continue
-            _, status = git(repo, "status", "--porcelain")
-            if status:
                 return "git-modifie%s" % label
-            _, stash = git(repo, "stash", "list")
+            if not has_head:
+                continue
+            code, stash = git(repo, "stash", "list")
+            if code != 0:
+                return "git-illisible%s" % label
             if stash:
                 return "git-stash%s" % label
-            _, remotes = git(repo, "remote")
-            if remotes:
-                _, unpushed = git(repo, "log", "--branches", "--not", "--remotes",
-                                  "--format=%h")
-                if unpushed:
+            code, remotes = git(repo, "remote")
+            if code != 0:
+                return "git-illisible%s" % label
+            # --all, et pas --branches : un agent laisse souvent HEAD détaché
+            # (checkout d'un SHA après `git fetch origin pull/N/head`), et ses
+            # commits n'appartiennent alors à aucune branche.
+            code, unpushed = git(repo, "log", "--all", "--not", "--remotes",
+                                 "--format=%h")
+            if code != 0:
+                return "git-illisible%s" % label
+            if unpushed:
+                if remotes:
                     return "git-commit-non-pousse%s" % label
-            else:
-                _, commits = git(repo, "log", "--branches", "--format=%h")
-                if commits:
-                    return "git-sans-remote-avec-commits%s" % label
+                return "git-sans-remote-avec-commits%s" % label
         return None
 
 
