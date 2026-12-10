@@ -1,0 +1,73 @@
+# Purge nocturne des ateliers de revue « monitor-workspaces » (Agent Canvas).
+#
+# Rythme quotidien : chaque atelier pèse ~30 Mo (clones git, parfois deux) et
+# le PVC de 20 Gi est partagé avec `agent-canvas/`. Le scan git (rev-list sur
+# une centaine de dépôts) prend quelques minutes sur volume réseau.
+#
+# Même RBAC que openhands-cleanup (pods/exec) via le même ServiceAccount :
+# le script tourne DANS agent-canvas-0 et ne monte jamais le PVC depuis un
+# second pod (pas de contention SQLite/ext4).
+#
+# DRY_RUN=1 tant que la liste des ateliers supprimables n'a pas été relue :
+# le job ne fait alors qu'un inventaire. Passer à DRY_RUN=0 dans un second
+# commit une fois les logs du run manuel validés. Test :
+# kubectl create job --from=cronjob/openhands-cleanup-monitor-workspaces \
+#   -n openhands openhands-cleanup-monitor-workspaces-manual
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: openhands-cleanup-monitor-workspaces
+  namespace: openhands
+  labels:
+    app: openhands-cleanup
+spec:
+  # Après le scan bash_events (04:30) et avant la nuit des automations.
+  schedule: "15 5 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      # Scan mtime + git sur ~114 ateliers : plusieurs minutes sur volume
+      # réseau, avec une marge pour la première passe.
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: openhands-cleanup
+        spec:
+          serviceAccountName: openhands-cleanup
+          restartPolicy: OnFailure
+          nodeSelector:
+            node-role.openhands.infra: "true"
+          tolerations:
+            - key: openhands
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
+          volumes:
+            - name: scripts
+              configMap:
+                name: openhands-cleanup-monitor-workspaces
+                defaultMode: 0755
+          containers:
+            - name: cleanup
+              image: docker.io/alpine/k8s:1.32.2
+              imagePullPolicy: IfNotPresent
+              command: ["sh", "/scripts/local.sh"]
+              env:
+                # 1 = inventaire seulement. Passer à "0" après validation
+                # des logs du run manuel.
+                - name: DRY_RUN
+                  value: "1"
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 128Mi
