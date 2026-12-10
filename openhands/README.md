@@ -1,6 +1,6 @@
 # OpenHands (Agent Canvas) on Kubernetes
 
-This folder contains everything needed to deploy **Agent Canvas 1.32.0** — the
+This folder contains everything needed to deploy **Agent Canvas 1.46.0** — the
 self-hosted, single-tenant OpenHands deployment (web UI + agent-server +
 automations in one all-in-one image) — on Kubernetes, protected in front by
 **oauth2-proxy** authenticating against a **GitHub organization**.
@@ -153,7 +153,7 @@ There is **no published Helm repo** — the chart lives in the OpenHands
 source tree. Clone it and install from the local path:
 
 ```bash
-git clone --branch v1.32.0 --depth 1 \
+git clone --branch v1.46.0 --depth 1 \
   https://github.com/OpenHands/OpenHands.git
 cd OpenHands
 
@@ -169,10 +169,12 @@ helm upgrade agent-canvas ./helm/agent-canvas \
   --namespace openhands --values /path/to/openhands/values.yaml
 ```
 
-> **Upgrading to 1.32.0**: back up `~/.openhands/automation/automations.db`
-> (or snapshot the PVC) before the upgrade. Alembic migration 034 is
-> additive; rolling back to 1.31.0 requires restoring the pre-upgrade
-> database because 1.31.0 does not know revision 034.
+> **Upgrading from a release older than 1.32.0**: back up
+> `~/.openhands/automation/automations.db` (or snapshot the PVC) first.
+> Alembic migration 034 is additive; rolling back below 1.32.0 requires
+> restoring the pre-upgrade database because those releases do not know
+> revision 034. Upgrades from 1.32.0 onwards apply their own additive
+> migrations the same way.
 
 ### 5. Deploy oauth2-proxy
 
@@ -216,6 +218,38 @@ OpenRouter exposes every model under the `openrouter/<id>` prefix.
 To configure purely via environment instead of the UI, uncomment the
 `config.extraEnv` block at the top of `values.yaml` (it references the
 `openhands-llm` secret) and run the `helm upgrade` above.
+
+## Runtime concurrency
+
+`config.extraEnv` sets two related caps:
+
+- `OH_MAX_CONCURRENT_RUNS=12` — the agent-server's hard limit for concurrent
+  conversations, shared between the UI and automations. Past it the server
+  answers 429 and has no queue of its own.
+- `AUTOMATION_MAX_CONCURRENT_RUNS=6` — automations-only cap, enforced by the
+  automation service dispatcher, which counts RUNNING runs and admits at most
+  the remaining headroom per poll (`dispatcher.py`,
+  `dispatch_pending_runs`). The rest stay PENDING in `automation_runs`, which
+  acts as the queue, and start as slots free. Keeping it below the
+  agent-server cap stops automations from taking every slot and drawing 429s.
+
+Requires **openhands-automation >= 1.33.0** (first release with
+`max_concurrent_runs`), shipped by **Agent Canvas >= 1.43.0**. On an older
+build `pydantic-settings` ignores the variable silently, leaving automations
+uncapped: check the running version with
+`curl -s $AUTOMATION_URL/api/automation/openapi.json | jq -r .info.version`.
+
+Two consequences worth knowing in local mode (this deployment, i.e.
+`AUTOMATION_AGENT_SERVER_URL` unset):
+
+- The 6-hour `AUTOMATION_DEFER_MAX_AGE_SECONDS` ceiling does **not** apply.
+  `deferred_until` is only written on `ConcurrencyLimitReachedError`, raised
+  by the cloud backend alone; here a capped run simply stays PENDING with no
+  age limit. Watch the backlog with
+  `GET /api/automation/v1/{automation_id}/runs`.
+- A 429 at conversation start is **not** retried: the run is marked FAILED
+  (provisioning retries only cover sandbox acquisition). The automation cap is
+  what keeps runs away from that edge.
 
 ## GitHub integration & PR automation
 
