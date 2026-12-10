@@ -63,6 +63,19 @@ row or an unknown/non-terminal status are always kept. Do not set
 `keep_alive=true` unless resumable automation conversations are explicitly
 wanted.
 
+`openhands-cleanup-monitor-workspaces` (nightly, `05:15`) purges the review
+scratch dirs `~/.openhands/workspaces/monitor-workspaces/<org>__<repo>-<n>/`
+created by the PR review / triage runs (one or two git clones each, ~3.7 GB
+for 114 dirs in Dec 2026). A dir is deleted only when all of these hold:
+no existing conversation uses it (its `workspace.working_dir`, plus — for a
+non-terminal conversation — any path cited in its `events/*.json`); nothing
+in the tree changed for 7 days; and every git repo inside it (root plus up to
+two levels, e.g. `api/`, `admin/`) is clean, has no stash, and has no local
+commit missing from all remotes. `finished`/`error`/`stuck` count as terminal
+(the SDK's `is_terminal()`), so `paused`/`idle`/`running` protect their dir.
+The job ships with `DRY_RUN=1`: it only prints the inventory. Check the log of
+a manual run before switching it to `DRY_RUN=0`.
+
 ## Prerequisites
 
 - Kubernetes **1.24+**
@@ -327,6 +340,14 @@ kubectl label node <node-name> node-role.openhands.infra-
   `events/*.json`, pas seulement `meta.json` (`working_dir`) — toute
   corrélation meta-only produit des faux orphelins (vécu : 67 faux positifs,
   sauvés par la garde 7j).
+  `monitor-workspaces/` (ateliers de revue de PR) est purgé à part, chaque
+  nuit à 05:15, par `openhands-cleanup-monitor-workspaces` (dry-run par
+  défaut, voir la section précédente) :
+  ```bash
+  kubectl create job --from=cronjob/openhands-cleanup-monitor-workspaces \
+    -n openhands openhands-cleanup-monitor-workspaces-manual
+  kubectl -n openhands logs job/openhands-cleanup-monitor-workspaces-manual
+  ```
   Remaining inode hogs (Oct 2026, tous référencés donc conservés) :
   Secondary cleanup (only if pressure returns): `node_modules` in the
   cloned workspaces (reinstallable via `pnpm install`) and the duplicated

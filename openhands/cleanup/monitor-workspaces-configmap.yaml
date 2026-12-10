@@ -1,0 +1,380 @@
+# Scripts de purge des ateliers « monitor-workspaces »
+# (voir cronjob-monitor-workspaces.yaml).
+#
+# Contexte :
+# - Chaque run de revue de PR / de triage crée un atelier
+#   `~/.openhands/workspaces/monitor-workspaces/<org>__<repo>-<n>/` : un ou
+#   deux clones git (`api/` + `admin/`, `repo/`…), soit 3,7 Go pour 114
+#   ateliers au 2026-12-10, sur le même PVC 20 Gi que `agent-canvas/`.
+# - Aucun CronJob ne les purge : `openhands-cleanup` ne traite que
+#   `automation-runs/`, et `openhands-cleanup-bash-events` ne considère que
+#   les dossiers de premier niveau, pas le contenu de `monitor-workspaces/`.
+# - Le propriétaire d'un atelier est identifié par le champ
+#   `workspace.working_dir` de `meta.json` / `base_state.json`, jamais par une
+#   recherche du nom du dossier dans le texte des conversations : le nom
+#   `Logora__LogoraAPI-11` est un préfixe de `Logora__LogoraAPI-1115`.
+#
+# Politique (conditions cumulatives) :
+#   1. aucune tâche non terminée ne l'utilise : ni par son `working_dir`, ni —
+#      pour une conversation non terminale — par un chemin cité dans ses
+#      `events/*.json` (un agent clone parfois hors de son working_dir). Seuls
+#      `finished`, `error` et `stuck` sont terminaux, comme
+#      `ConversationExecutionStatus.is_terminal()` ; `paused`, `idle`,
+#      `running`, `deleting` et un état illisible protègent l'atelier ;
+#   2. aucun fichier du dossier (`.git` inclus) n'a été modifié depuis 7 j ;
+#   3. chaque dépôt git — `.git` à la racine ou jusqu'à deux niveaux
+#      (`api/`, `admin/`, `repo/`…) — a un arbre propre, aucun stash et aucun
+#      commit local absent de tous les remotes. Un dépôt sans remote mais avec
+#      des commits est conservé, ainsi qu'un dépôt dont le statut git ne peut
+#      pas être lu (uid différent, corbeille cassée) ;
+#   4. DRY_RUN=1 : inventaire seul, aucune suppression.
+#
+# git est toujours appelé en lecture seule (`--no-optional-locks`,
+# `-c gc.auto=0`) et sans réseau : jamais de fetch ni de `ls-remote`. Un commit
+# poussé par `git push origin HEAD:<branche>` peut donc apparaître comme non
+# poussé (pas de référence de suivi locale) ; le job garde alors l'atelier.
+# C'est volontaire : mieux vaut conserver un dossier que perdre du travail.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openhands-cleanup-monitor-workspaces
+  namespace: openhands
+  labels:
+    app: openhands-cleanup
+data:
+  local.sh: |
+    #!/bin/sh
+    # Tourne dans le pod CronJob : exécute le script dans agent-canvas-0.
+    set -u
+    kubectl -n openhands exec -i agent-canvas-0 -- \
+      env DRY_RUN="${DRY_RUN:-1}" python3 - < /scripts/cleanup.py
+  cleanup.py: |
+    import json
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    ROOT = os.environ.get(
+        "ROOT", "/home/openhands/.openhands/workspaces/monitor-workspaces"
+    )
+    CONVS = os.environ.get(
+        "CONVS", "/home/openhands/.openhands/agent-canvas/conversations"
+    )
+    DRY_RUN = os.environ.get("DRY_RUN", "1") == "1"
+    AGE_SECONDS = 7 * 24 * 3600
+    MARK = "/monitor-workspaces/"
+    # ConversationExecutionStatus.is_terminal() == {finished, error, stuck}.
+    TERMINAL = {"finished", "error", "stuck"}
+    MAX_GIT_DEPTH = 2
+
+
+    def log(message):
+        print(message, flush=True)
+
+
+    def load_json(path):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return json.load(handle)
+        except (OSError, ValueError):
+            return None
+
+
+    def workspace_name(working_dir):
+        if not working_dir or MARK not in working_dir:
+            return None
+        name = working_dir.split(MARK, 1)[1].split("/")[0]
+        return name or None
+
+
+    def conversation_owner(conv_dir):
+        """Return (atelier cite par working_dir, statut) d'une conversation."""
+        name = None
+        status = None
+        for filename in ("meta.json", "base_state.json"):
+            data = load_json(os.path.join(conv_dir, filename))
+            if data is None:
+                continue
+            candidate = workspace_name(
+                (data.get("workspace") or {}).get("working_dir")
+            )
+            name = candidate or name
+            status = data.get("execution_status") or status
+        return name, status
+
+
+    def referenced_by_working_dir():
+        """atelier -> conversation qui le déclare comme working_dir."""
+        owners = {}
+        statuses = {}
+        for conv_id in sorted(os.listdir(CONVS)):
+            conv_dir = os.path.join(CONVS, conv_id)
+            if not os.path.isdir(conv_dir):
+                continue
+            name, status = conversation_owner(conv_dir)
+            statuses[conv_id] = status
+            if name:
+                owners.setdefault(name, conv_id)
+        return owners, statuses
+
+
+    def referenced_by_events(conv_ids):
+        """atelier -> première conversation non terminale qui le cite."""
+        found = {}
+        marker = MARK.encode()
+        escaped = marker.replace(b"/", b"\\/")
+        for conv_id in conv_ids:
+            events_dir = os.path.join(CONVS, conv_id, "events")
+            if not os.path.isdir(events_dir):
+                continue
+            for entry in os.listdir(events_dir):
+                try:
+                    with open(os.path.join(events_dir, entry), "rb") as handle:
+                        for line in handle:
+                            # JSON peut échapper les slashes (\/).
+                            line = line.replace(escaped, marker)
+                            start = 0
+                            while True:
+                                index = line.find(marker, start)
+                                if index < 0:
+                                    break
+                                cursor = index + len(marker)
+                                end = cursor
+                                while end < len(line) and line[end:end + 1] not in (
+                                    b"/", b'"', b"'", b"\\", b" ", b"\n", b"\t",
+                                    b"`", b",", b")", b"]", b";", b":",
+                                ):
+                                    end += 1
+                                name = line[cursor:end].decode("utf-8", "replace")
+                                if name:
+                                    found.setdefault(name, conv_id)
+                                start = end
+                except OSError:
+                    continue
+        return found
+
+
+    def git(repo, *args):
+        """git en lecture seule ; (code de retour, sortie)."""
+        command = [
+            "git",
+            "-c",
+            "safe.directory=*",
+            "--no-optional-locks",
+            "-C",
+            repo,
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "gc.auto=0",
+            *args,
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return 1, ""
+        return result.returncode, result.stdout.strip()
+
+
+    def git_repos(path):
+        """Répertoires git sous path, profondeur maximale MAX_GIT_DEPTH.
+
+        `.git` peut être un fichier (worktree / sous-module) : on teste son
+        existence, pas le type, et `git -C` gère les deux.
+        """
+        repos = []
+        base_depth = path.rstrip("/").count("/")
+        for current, dirs, _ in os.walk(path):
+            if current.rstrip("/").count("/") - base_depth >= MAX_GIT_DEPTH:
+                dirs[:] = []
+            if os.path.exists(os.path.join(current, ".git")):
+                repos.append(current)
+            dirs[:] = [d for d in dirs if d != ".git"]
+        return repos
+
+
+    def git_problem(path):
+        """None si tous les dépôts sont propres et poussés, sinon la raison.
+
+        Tout code de retour inattendu (index corrompu, dépôt illisible,
+        timeout) est traité comme « on ne sait pas » : le dossier est gardé.
+        """
+        for repo in git_repos(path):
+            label = os.path.relpath(repo, path)
+            label = "" if label == "." else " (%s)" % label
+            code, _ = git(repo, "rev-parse", "--git-dir")
+            if code != 0:
+                return "git-illisible%s" % label
+            code, _ = git(repo, "rev-parse", "--verify", "--quiet", "HEAD")
+            if code not in (0, 1):
+                return "git-illisible%s" % label
+            has_head = code == 0
+            code, status = git(repo, "status", "--porcelain")
+            if code != 0:
+                return "git-illisible%s" % label
+            if status:
+                # Dépôt sans commit : un clone interrompu ne perd rien, mais
+                # des fichiers non commités sont du travail.
+                if not has_head:
+                    return "git-fichiers-non-commites%s" % label
+                return "git-modifie%s" % label
+            if not has_head:
+                continue
+            code, stash = git(repo, "stash", "list")
+            if code != 0:
+                return "git-illisible%s" % label
+            if stash:
+                return "git-stash%s" % label
+            code, remotes = git(repo, "remote")
+            if code != 0:
+                return "git-illisible%s" % label
+            # --all, et pas --branches : un agent laisse souvent HEAD détaché
+            # (checkout d'un SHA après `git fetch origin pull/N/head`), et ses
+            # commits n'appartiennent alors à aucune branche.
+            code, unpushed = git(repo, "log", "--all", "--not", "--remotes",
+                                 "--format=%h")
+            if code != 0:
+                return "git-illisible%s" % label
+            if unpushed:
+                if remotes:
+                    return "git-commit-non-pousse%s" % label
+                return "git-sans-remote-avec-commits%s" % label
+        return None
+
+
+    def last_change(path, cutoff):
+        """mtime la plus récente de l'arbre ; None si illisible.
+
+        S'arrête dès qu'un fichier dépasse le cutoff : l'arbre peut contenir
+        des dizaines de milliers de fichiers.
+        """
+        try:
+            if os.lstat(path).st_mtime > cutoff:
+                return os.lstat(path).st_mtime
+        except OSError:
+            return None
+        newest = 0.0
+        for current, dirs, files in os.walk(path):
+            for name in dirs + files:
+                try:
+                    stamp = os.lstat(os.path.join(current, name)).st_mtime
+                except OSError:
+                    return None
+                if stamp > cutoff:
+                    return stamp
+                if stamp > newest:
+                    newest = stamp
+        return newest
+
+
+    def main():
+        if not os.path.isdir(ROOT):
+            log("pas de dossier %s, rien a faire" % ROOT)
+            return 0
+        if not os.path.isdir(CONVS):
+            log("pas de dossier %s : purge refusee" % CONVS)
+            return 1
+
+        log("== 1. conversations ==")
+        owners, statuses = referenced_by_working_dir()
+        active = sorted(
+            conv_id for conv_id, status in statuses.items()
+            if status not in TERMINAL
+        )
+        log("conversations : %d" % len(statuses))
+        log("ateliers declares comme working_dir : %d" % len(owners))
+        log("conversations non terminales : %d" % len(active))
+
+        started = time.time()
+        mentioned = referenced_by_events(active)
+        log("ateliers cites dans les events des conversations non terminales : %d"
+            " (%.0fs)" % (len(mentioned), time.time() - started))
+
+        in_use = {}
+        for name, conv_id in owners.items():
+            in_use.setdefault(name, "working_dir de %s" % conv_id)
+        for name, conv_id in mentioned.items():
+            in_use.setdefault(name, "citee dans les events de %s" % conv_id)
+
+        log("== 2. ateliers sur disque ==")
+        try:
+            entries = sorted(os.listdir(ROOT))
+        except OSError as exc:
+            log("lecture impossible de %s : %s" % (ROOT, exc))
+            return 1
+        candidates = []
+        for name in entries:
+            path = os.path.join(ROOT, name)
+            if name.startswith(".") or not os.path.isdir(path):
+                continue
+            if os.path.islink(path):
+                log("IGNORE (lien symbolique) : %s" % name)
+                continue
+            candidates.append(name)
+        log("ateliers sur disque : %d" % len(candidates))
+
+        root_real = os.path.realpath(ROOT)
+        cutoff = time.time() - AGE_SECONDS
+        to_delete = []
+        for name in candidates:
+            path = os.path.join(ROOT, name)
+            if os.path.dirname(os.path.realpath(path)) != root_real:
+                log("GARDE (hors racine) : %s" % name)
+                continue
+            if name in in_use:
+                log("GARDE (%s) : %s" % (in_use[name], name))
+                continue
+            newest = last_change(path, cutoff)
+            if newest is None:
+                log("GARDE (arbre illisible) : %s" % name)
+                continue
+            if newest > cutoff:
+                days = (time.time() - newest) / 86400.0
+                log("GARDE (activite il y a %.1fj) : %s" % (days, name))
+                continue
+            problem = git_problem(path)
+            if problem:
+                log("GARDE (%s) : %s" % (problem, name))
+                continue
+            to_delete.append(name)
+
+        log("== 3. resultat ==")
+        log("ateliers a supprimer : %d" % len(to_delete))
+        for name in to_delete:
+            path = os.path.join(ROOT, name)
+            try:
+                size = sum(
+                    os.lstat(os.path.join(current, entry)).st_size
+                    for current, dirs, files in os.walk(path)
+                    for entry in files
+                )
+            except OSError:
+                size = 0
+            log("  %-45s %.1f Mo" % (name, size / 1048576.0))
+            if DRY_RUN:
+                continue
+            try:
+                shutil.rmtree(path)
+            except OSError as exc:
+                log("ECHEC : %s : %s" % (name, exc))
+
+        if DRY_RUN:
+            log("DRY-RUN : aucune suppression")
+        else:
+            log("supprimes : %d" % len(to_delete))
+        stats = os.statvfs(ROOT)
+        used = stats.f_files - stats.f_ffree
+        log("inodes utilises : %d/%d (%.0f%%)"
+            % (used, stats.f_files, 100.0 * used / stats.f_files))
+        return 0
+
+
+    sys.exit(main())
