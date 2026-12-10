@@ -110,12 +110,21 @@ config:
     # l'agent-server répond 429 (pas de file d'attente native).
     - name: OH_MAX_CONCURRENT_RUNS
       value: "12"
-    # Plafond propre au service automation : au-delà de 4 runs RUNNING, les
-    # runs PENDING restent en base et attendent un créneau libre (la table
-    # fait office de file). Évite que les automatisations saturent à elles
-    # seules les 12 créneaux de l'agent-server et prennent les 429.
-    # Un run ainsi différé plus de AUTOMATION_DEFER_MAX_AGE_SECONDS (6 h par
-    # défaut) finit SKIPPED.
+    # Plafond propre au service automation : au-delà de 4 runs RUNNING, le
+    # dispatcher n'admet plus rien à la passe suivante et les runs restent
+    # PENDING dans automation_runs (la table fait office de file) jusqu'à ce
+    # qu'un créneau se libère. Évite que les automatisations occupent seules
+    # les 12 créneaux de l'agent-server : un 429 au démarrage de la
+    # conversation termine le run FAILED, sans nouvelle tentative.
+    # Requiert openhands-automation >= 1.33.0 (Agent Canvas >= 1.43.0) ; en
+    # deçà, pydantic-settings ignore la variable sans erreur et le plafond ne
+    # s'applique pas. Déployé ici : automation 1.36.0 / agent-server 1.64.1
+    # (Agent Canvas 1.46.0), donc reconnu.
+    # Mode local : rien ne purge les runs PENDING non différés
+    # (deferred_until n'est posé que par le backend cloud), donc la file peut
+    # attendre indéfiniment. Elle croît d'au plus un run par période et par
+    # automation tant que la saturation dure ; suivre les runs PENDING via
+    # GET /api/automation/v1/{automation_id}/runs.
     - name: AUTOMATION_MAX_CONCURRENT_RUNS
       value: "4"
     # Le bouton VS Code de l'UI n'est pas utilisé : on n'embarque pas
