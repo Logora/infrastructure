@@ -213,7 +213,7 @@ To configure purely via environment instead of the UI, uncomment the
 - `OH_MAX_CONCURRENT_RUNS=12` — the agent-server's hard limit for concurrent
   conversations, shared between the UI and automations. Past it the server
   answers 429 and has no queue of its own.
-- `AUTOMATION_MAX_CONCURRENT_RUNS=4` — automations-only cap, enforced by the
+- `AUTOMATION_MAX_CONCURRENT_RUNS=6` — automations-only cap, enforced by the
   automation service dispatcher, which counts RUNNING runs and admits at most
   the remaining headroom per poll (`dispatcher.py`,
   `dispatch_pending_runs`). The rest stay PENDING in `automation_runs`, which

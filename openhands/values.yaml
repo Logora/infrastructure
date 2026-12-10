@@ -110,7 +110,7 @@ config:
     # l'agent-server répond 429 (pas de file d'attente native).
     - name: OH_MAX_CONCURRENT_RUNS
       value: "12"
-    # Plafond propre au service automation : au-delà de 4 runs RUNNING, le
+    # Plafond propre au service automation : au-delà de 6 runs RUNNING, le
     # dispatcher n'admet plus rien à la passe suivante et les runs restent
     # PENDING dans automation_runs (la table fait office de file) jusqu'à ce
     # qu'un créneau se libère. Évite que les automatisations occupent seules
@@ -126,7 +126,7 @@ config:
     # automation tant que la saturation dure ; suivre les runs PENDING via
     # GET /api/automation/v1/{automation_id}/runs.
     - name: AUTOMATION_MAX_CONCURRENT_RUNS
-      value: "4"
+      value: "6"
     # Le bouton VS Code de l'UI n'est pas utilisé : on n'embarque pas
     # OpenVSCode Server dans le pod.
     - name: OH_ENABLE_VSCODE
@@ -178,7 +178,7 @@ config:
     - name: AUTOMATION_WORKSPACE_RETENTION_SECONDS
       value: "600"
     # Runs récupérés par poll par le dispatcher. Inutile de le monter avec
-    # OH_MAX_CONCURRENT_RUNS (12) : AUTOMATION_MAX_CONCURRENT_RUNS (4) borne
+    # OH_MAX_CONCURRENT_RUNS (12) : AUTOMATION_MAX_CONCURRENT_RUNS (6) borne
     # de toute façon les admissions par passe.
     - name: AUTOMATION_DISPATCHER_BATCH_SIZE
       value: "6"
