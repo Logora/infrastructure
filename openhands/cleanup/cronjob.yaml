@@ -7,25 +7,19 @@
 #   dans ~/.openhands/workspaces/automation-runs → c'est ce qui a déjà saturé
 #   les inodes du PVC (cf. README "Troubleshooting").
 #
-# Politique (depuis 2026-10-23) : un run n'est supprimé que si
+# Politique : un run n'est supprimé que si
 #   1. son statut dans `automation/automations.db` (table automation_runs)
 #      est terminal — COMPLETED / FAILED / CANCELLED / SKIPPED — et que
 #      completed_at (à défaut created_at) date de plus de 24 h ;
 #   2. aucun fichier du workdir n'a été modifié depuis 24 h (garde-fou
 #      anti-course si un process écrit encore).
-# La corrélation avec les conversations (working_dir dans meta.json) a été
-# retirée : depuis Agent Canvas 1.32.0 les conversations d'automation ne sont
-# pas reprenables (keep_alive=false), leur texte est conservé séparément par
-# l'automation `Nettoyage horaire conversations inactives`. Être référencé
-# par une conversation ne signifie donc plus qu'un workspace doit vivre.
-# Rappel incident 2026-10-14 : ne JAMAIS purger sur le seul critère de
-# récence sans vérifier l'état du run (l'ancien "garde les 5 plus récents"
-# avait cassé 192 conversations vivantes). Un workdir absent de la base ou
-# dont le statut est inconnu/non terminal est TOUJOURS conservé.
-# Depuis 1.32.0, le sweep natif du watchdog (AUTOMATION_WORKSPACE_RETENTION_
-# SECONDS=600, 10 min de grâce) traite déjà les runs terminaux. Ce CronJob
-# reste le filet pour les runs antérieurs à 1.32.0 et les workspaces dont le
-# sweep natif n'a pas pu s'occuper (batch interrompu, ligne non terminale).
+# Les conversations d'automation ne sont pas reprenables : être référencé par
+# une conversation ne protège pas un workspace. Ne JAMAIS purger sur le seul
+# critère de récence sans vérifier l'état du run. Un workdir absent de la base
+# ou dont le statut est inconnu/non terminal est TOUJOURS conservé.
+# La purge native du watchdog est désactivée
+# (AUTOMATION_WORKSPACE_RETENTION_SECONDS=0) : ce CronJob est le seul
+# mécanisme de suppression des runs terminés normalement.
 # Ne touche jamais à agent-canvas/conversations, automation-state ni aux
 # autres workspaces.
 #
@@ -42,8 +36,6 @@ metadata:
 spec:
   # Toutes les heures — les runs s'accumulent vite (~35/h).
   schedule: "0 * * * *"
-  # Politique de purge validée puis simplifiée le 2026-10-23 (statut du run
-  # en base au lieu de la corrélation conversations) -> réactivé.
   suspend: false
   # Interdit le chevauchement des exécutions.
   concurrencyPolicy: Forbid
@@ -52,7 +44,7 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 2
-      # La première purge peut traiter des centaines de workdirs (dizaines de
+      # Une purge peut traiter des centaines de workdirs (dizaines de
       # milliers de fichiers sur volume réseau) : plusieurs minutes.
       activeDeadlineSeconds: 1800
       template:

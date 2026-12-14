@@ -58,46 +58,27 @@ ingress:
       secretName: openhands-tls
 
 # ── LLM configuration ────────────────────────────────────────────────────────
-# The LLM is configured in the Agent Canvas UI (Settings → LLM), which stores
-# it durably on the PVC (~/.openhands/settings.json). That file is the source
-# of truth — a Secret/env seed only applies on first boot, never over it.
-# A Secret (openhands-llm) can be used to seed an API key out of band — never commit secrets.
-# Example (env-style, used only if you prefer not to configure in the UI):
-#   config:
-#     extraEnv:
-#       - name: LLM_MODEL
-#         value: "openrouter/anthropic/claude-opus-5"
-#       - name: LLM_BASE_URL
-#         value: "https://openrouter.ai/api/v1"
-#       - name: LLM_API_KEY
-#         valueFrom:
-#           secretKeyRef:
-#             name: openhands-llm
-#             key: LLM_API_KEY
+# Configuré dans l'UI (Settings → LLM) et stocké sur le PVC
+# (~/.openhands/settings.json), qui fait foi. Un seed par env
+# (LLM_MODEL / LLM_BASE_URL / LLM_API_KEY depuis le Secret openhands-llm) ne
+# s'applique qu'au premier démarrage.
 
-# ── Slack (Socket Mode stream) ────────────────────────────────────────────────
-# The automation service holds an outbound Socket Mode connection to Slack and
-# pushes app_mention events into event-triggered automations — the self-hosted
-# equivalent of webhooks. Requires Agent Canvas >= 1.17.0
-# (openhands-automation >= 1.10.0). Tokens live in the openhands-slack Secret
-# (see README "Slack (Socket Mode)" section) — never commit them.
 config:
   extraEnv:
+    # ── Slack (Socket Mode) ──────────────────────────────────────────
+    # Connexion sortante vers Slack : les app_mention déclenchent les
+    # automations événementielles. Tokens dans le Secret openhands-slack.
     - name: AUTOMATION_SLACK_APPS
       valueFrom:
         secretKeyRef:
           name: openhands-slack
           key: AUTOMATION_SLACK_APPS
-    # ── Agent-server local ───────────────────────────────────────────
-    # AUTOMATION_AGENT_SERVER_URL n'est pas défini : l'entrypoint utilise
-    # l'agent-server du pod (http://127.0.0.1:18000). Les runs d'automation
-    # consomment donc les mêmes slots que les conversations de l'UI.
     # ── Callbacks automation ─────────────────────────────────────────
-    # Le dispatcher construit les callback URLs depuis AUTOMATION_BASE_URL.
-    # L'Ingress automation-callback-ingress.yaml expose /api/automation/*
-    # sans oauth2-proxy ; l'auth est le Bearer AUTOMATION_LOCAL_API_KEY
-    # (secret openhands-session-api), injecté dans les runs via
-    # AUTOMATION_CALLBACK_API_KEY par le dispatcher.
+    # AUTOMATION_AGENT_SERVER_URL non défini : les runs utilisent
+    # l'agent-server du pod et partagent ses créneaux avec l'UI.
+    # Les callback URLs sont construites depuis AUTOMATION_BASE_URL ;
+    # automation-callback-ingress.yaml expose /api/automation/* sans
+    # oauth2-proxy, protégé par le Bearer AUTOMATION_LOCAL_API_KEY.
     - name: AUTOMATION_BASE_URL
       value: "https://agent.logora.com"
     - name: AUTOMATION_LOCAL_API_KEY
@@ -106,51 +87,44 @@ config:
           name: openhands-session-api
           key: sessionApiKey
     # ── Limites runtime ──────────────────────────────────────────────
-    # 12 runs actifs max, partagés entre l'UI et les automations. Au-delà,
-    # l'agent-server répond 429 (pas de file d'attente native).
+    # Plafond du `timeout` par automation, pas une valeur par défaut :
+    # timeout effectif = min(timeout, 3600). Sans timeout : 600 s.
+    - name: AUTOMATION_MAX_RUN_DURATION
+      value: "3600"
+    # Conversations simultanées max (UI + automations). Au-delà, 429.
     - name: OH_MAX_CONCURRENT_RUNS
       value: "12"
-    # Plafond propre au service automation : au-delà de 6 runs RUNNING, le
-    # dispatcher n'admet plus rien à la passe suivante et les runs restent
-    # PENDING dans automation_runs (la table fait office de file) jusqu'à ce
-    # qu'un créneau se libère. Évite que les automatisations occupent seules
-    # les 12 créneaux de l'agent-server : un 429 au démarrage de la
-    # conversation termine le run FAILED, sans nouvelle tentative.
-    # Requiert openhands-automation >= 1.33.0 (Agent Canvas >= 1.43.0) ; en
-    # deçà, pydantic-settings ignore la variable sans erreur et le plafond ne
-    # s'applique pas. Déployé ici : automation 1.36.0 / agent-server 1.64.1
-    # (Agent Canvas 1.46.0), donc reconnu.
-    # Mode local : rien ne purge les runs PENDING non différés
-    # (deferred_until n'est posé que par le backend cloud), donc la file peut
-    # attendre indéfiniment. Elle croît d'au plus un run par période et par
-    # automation tant que la saturation dure ; suivre les runs PENDING via
-    # GET /api/automation/v1/{automation_id}/runs.
+    # Runs d'automation simultanés max. Les suivants restent PENDING (sans
+    # limite d'âge en mode local) jusqu'à libération d'un créneau. Garde de
+    # la place pour l'UI : un 429 au démarrage fait échouer le run sans retry.
     - name: AUTOMATION_MAX_CONCURRENT_RUNS
       value: "6"
-    # Le bouton VS Code de l'UI n'est pas utilisé : on n'embarque pas
-    # OpenVSCode Server dans le pod.
+    # Runs récupérés par passe du dispatcher ; les admissions restent bornées
+    # par AUTOMATION_MAX_CONCURRENT_RUNS.
+    - name: AUTOMATION_DISPATCHER_BATCH_SIZE
+      value: "6"
+    # ── Workspaces automation ────────────────────────────────────────
+    # 0 désactive la purge périodique du watchdog : les workspaces des runs
+    # terminés normalement sont gardés 24 h pour inspection, puis supprimés
+    # par le CronJob openhands-cleanup. Exception : un run que le watchdog
+    # termine lui-même (timeout, callback absent) perd son workspace
+    # immédiatement. Ne pas passer keep_alive=true sur les automations.
+    - name: AUTOMATION_WORKSPACE_RETENTION_SECONDS
+      value: "0"
+    # ── Ressources ───────────────────────────────────────────────────
+    # VS Code intégré non utilisé.
     - name: OH_ENABLE_VSCODE
       value: "false"
-    # ── Sobriété mémoire ─────────────────────────────────────────────
-    # Le browser reste activé (les agents en ont besoin) et OH_PRELOAD_TOOLS
-    # reste au défaut (true) pour éviter de payer l'import browser_use au
-    # premier usage.
-    # Éviction des conversations inactives après 5 min (défaut : 20 min).
-    # La passe tourne toutes les 150 s ; une conversation running, avec un
-    # websocket attaché ou un rerun en attente n'est jamais évincée. Elle se
-    # réhydrate depuis le PVC à la prochaine utilisation.
+    # Éviction des conversations inactives après 5 min (défaut 20 min) ;
+    # elles se réhydratent depuis le PVC. Une conversation active n'est
+    # jamais évincée.
     - name: OH_CONVERSATION_IDLE_TTL_SECONDS
       value: "300"
-    # ── Télémétrie ───────────────────────────────────────────────────
-    # L'image cuit VITE_POSTHOG_API_KEY : sans ces variables, l'entrypoint
-    # dérive OH_TELEMETRY_EXPORTER=posthog. On coupe les trois couches
-    # (agent-server, automation, frontend).
+    # ── Télémétrie désactivée ────────────────────────────────────────
+    # VITE_POSTHOG_API_KEY est cuit dans l'image et recopié par
+    # l'entrypoint vers l'automation : il faut le vider explicitement.
     - name: OH_TELEMETRY_EXPORTER
       value: "none"
-    # L'image cuit VITE_POSTHOG_API_KEY. L'entrypoint le recopie dans
-    # AUTOMATION_POSTHOG_API_KEY avant de consulter VITE_DO_NOT_TRACK : il
-    # faut donc vider la source pour que le backend automation n'émette pas.
-    # Le frontend est couvert par AGENT_CANVAS_DISABLE_TELEMETRY.
     - name: VITE_POSTHOG_API_KEY
       value: ""
     - name: DO_NOT_TRACK
@@ -159,38 +133,11 @@ config:
       value: "1"
     - name: AGENT_CANVAS_DISABLE_TELEMETRY
       value: "1"
-    # ── Cycle de vie des workspaces automation ───────────────────────
-    # Depuis 1.32.0 (automation >= 1.25.0), le watchdog supprime le workspace
-    # d'un run dès qu'il devient terminal, SAUF si l'automation a
-    # keep_alive=true. C'est le comportement voulu : les conversations
-    # d'automation ne sont pas reprenables, seul leur texte est conservé par
-    # l'automation `Nettoyage horaire conversations inactives`.
-    # 600 = 10 min de grâce après completed_at. Le sweep périodique du
-    # watchdog (toutes les 60 s, 50 runs par passe) supprime ensuite le
-    # workspace d'un run terminal, y compris s'il est encore référencé par
-    # une conversation : c'est volontaire, ces conversations ne sont pas
-    # reprenables. La grâce laisse aux callbacks de fin de run le temps de
-    # lire le workspace sans le conserver indéfiniment.
-    # Le CronJob `openhands-cleanup` reste le filet de sécurité pour les
-    # workspaces antérieurs à 1.32.0 et ceux dont la ligne automation_runs
-    # n'est pas exploitable (statut non terminal, base inaccessible).
-    # Ne pas passer keep_alive=true sur les automations.
-    - name: AUTOMATION_WORKSPACE_RETENTION_SECONDS
-      value: "600"
-    # Runs récupérés par poll par le dispatcher. Inutile de le monter avec
-    # OH_MAX_CONCURRENT_RUNS (12) : AUTOMATION_MAX_CONCURRENT_RUNS (6) borne
-    # de toute façon les admissions par passe.
-    - name: AUTOMATION_DISPATCHER_BATCH_SIZE
-      value: "6"
 
 # ── Secrets explicites ────────────────────────────────────────────────────
-# Session key historiquement auto-générée par l'entrypoint et persistée sur
-# le PVC (STATE_DIR/api-key.txt). Externalisée ici en Secret pour la rendre
-# stable et référençable : le chart la monte en OH_SESSION_API_KEYS_0, et
-# l'entrypoint en dérive OPENHANDS_AUTOMATION_API_KEY + AUTOMATION_LOCAL_API_KEY
-# (même clé unique pour tout le stack, cf. entrypoint.sh). Ne PAS y mettre une
-# valeur différente de l'actuelle sans prévenir : la clé est stockée dans le
-# localStorage des navigateurs (backend K8s).
+# Clé de session unique du stack (UI, agent-server, automation). Ne pas la
+# changer sans prévenir : elle est stockée dans le localStorage des
+# navigateurs.
 secrets:
   sessionApiKey:
     existingSecret: openhands-session-api
@@ -229,8 +176,7 @@ resources:
     ephemeral-storage: 2Gi
   limits:
     cpu: "4"
-    # 16 Go de RAM sur le nœud, 14,1 Gi allocatable, ~3 Gi déjà consommés
-    # hors pod. 12Gi laissait le pod mettre le nœud en pression ; 10Gi garde
-    # ~1 Gi de marge tout en restant ~7x l'usage actuel.
+    # Nœud 16 Go (14,1 Gi allocatable, ~3 Gi hors pod) : 10Gi laisse ~1 Gi
+    # de marge.
     memory: 10Gi
     ephemeral-storage: 10Gi

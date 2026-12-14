@@ -8,9 +8,7 @@
 # le script tourne DANS agent-canvas-0 et ne monte jamais le PVC depuis un
 # second pod (pas de contention SQLite/ext4).
 #
-# DRY_RUN=0 depuis le 2026-12-10 : le run manuel en dry-run a été relu
-# (114 ateliers, 49 gardés, 65 supprimables, aucun travail non poussé).
-# Remettre "1" pour revenir à un simple inventaire. Test :
+# DRY_RUN=1 pour un simple inventaire, sans suppression. Test :
 # kubectl create job --from=cronjob/openhands-cleanup-monitor-workspaces \
 #   -n openhands openhands-cleanup-monitor-workspaces-manual
 apiVersion: batch/v1
