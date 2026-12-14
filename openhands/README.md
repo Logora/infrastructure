@@ -1,6 +1,6 @@
 # OpenHands (Agent Canvas) on Kubernetes
 
-This folder contains everything needed to deploy **Agent Canvas 1.46.0** — the
+This folder contains everything needed to deploy **Agent Canvas 1.54.0** — the
 self-hosted, single-tenant OpenHands deployment (web UI + agent-server +
 automations in one all-in-one image) — on Kubernetes, protected in front by
 **oauth2-proxy** authenticating against a **GitHub organization**.
@@ -168,7 +168,7 @@ There is **no published Helm repo** — the chart lives in the OpenHands
 source tree. Clone it and install from the local path:
 
 ```bash
-git clone --branch v1.46.0 --depth 1 \
+git clone --branch v1.54.0 --depth 1 \
   https://github.com/OpenHands/OpenHands.git
 cd OpenHands
 
@@ -191,6 +191,19 @@ helm upgrade agent-canvas ./helm/agent-canvas \
 > revision 034. Upgrades from 1.32.0 onwards apply their own additive
 > migrations the same way.
 
+> **Upgrading 1.46.0 → 1.54.0** (2026-12-14) : no chart template change —
+> `helm/agent-canvas` only moves `appVersion` (verified by diff) and
+> `docker/entrypoint.sh` is unchanged. The image pins move to
+> `openhands-automation` 1.40.0, `openhands-agent-server` 1.69.0 and
+> extensions 0.46.0. Two **additive** automation migrations run at startup:
+> 044 (`effective_at`, `dedupe_key`, `dimensions` on outcomes) and 045
+> (`dirty_generation` on `automation_git_sync_state`). `automation_runs` is
+> untouched, so the `openhands-cleanup` correlation query still applies.
+> Rolling back to 1.46.0 leaves those columns in place (harmless) but the
+> alembic head 045 is unknown to 1.46.0 — snapshot the PVC first if a
+> rollback must stay possible. Notable: all SDK ACP providers are now
+> surfaced in Settings → Agents, with generalized model discovery.
+>
 > **Upgrading 1.33.0 → 1.46.0** (2026-11-26, rev 28) : no database
 > migration and no chart template change — `helm/agent-canvas` only moves
 > `appVersion` (verified by diff; `values.yaml` upstream is byte-identical,
@@ -281,6 +294,38 @@ Two consequences worth knowing in local mode (this deployment, i.e.
 - A 429 at conversation start is **not** retried: the run is marked FAILED
   (provisioning retries only cover sandbox acquisition). The automation cap is
   what keeps runs away from that edge.
+
+## ACP agent: OpenCode
+
+Agent Canvas can drive an external agent over ACP instead of the native
+OpenHands agent. OpenCode is offered on self-hosted backends only (not on
+OpenHands Cloud). The agent choice is **per backend** (this single pod): it
+applies to every conversation started afterwards; running conversations keep
+the agent they started with.
+
+1. **Settings → Agents**: Agent = **ACP**, Preset = **OpenCode**. Replace the
+   default command with a pinned one, so a new OpenCode release never lands
+   in production unannounced:
+   `npx -y opencode-ai@1.19.6 acp`
+2. **Credentials**: OpenCode manages its own LLM — the OpenRouter key and model
+   in Settings → LLM are **not** passed to it, and Canvas ignores custom base
+   URLs for OpenCode. Add credentials as global secrets in **Settings →
+   Secrets** (the secret name is the env var exported to the OpenCode
+   process):
+   - `OPENROUTER_API_KEY` (OpenCode's native OpenRouter provider), then pick
+     the custom model ID `openrouter/anthropic/claude-opus-5`; or
+   - `OPENCODE_API_KEY` / `OPENCODE_AUTH_CONTENT` (contents of
+     `~/.local/share/opencode/auth.json`) for OpenCode Zen.
+   Without any credential OpenCode silently falls back to OpenCode Zen's free
+   models (`opencode/big-pickle`) — do not run production like that.
+3. The npm cache lives on the PVC (`npm_config_cache` in `values.yaml`), so the
+   package is downloaded once, not after every pod restart.
+
+Verify before relying on it (not documented upstream): scheduled and
+Slack-triggered automations pick up the ACP agent, `GITHUB_TOKEN` is
+available to OpenCode for `git push` / `gh pr`, and memory stays within the
+10Gi limit at 12 concurrent runs (one extra Node process per conversation).
+Rollback: Settings → Agents → OpenHands.
 
 ## GitHub integration & PR automation
 
