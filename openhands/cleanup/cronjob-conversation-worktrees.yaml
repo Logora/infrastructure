@@ -1,0 +1,70 @@
+# Purge nocturne des worktrees de conversation orphelins (Agent Canvas).
+#
+# Le chemin normal est natif : le DELETE d'une conversation (automation
+# « Nettoyage horaire conversations inactives », 14 j) supprime son worktree.
+# Ce job rattrape les orphelins, avec 24 h de grâce et sans jamais perdre de
+# modification non commitée (voir conversation-worktrees-configmap.yaml).
+#
+# Même RBAC que openhands-cleanup (pods/exec) via le même ServiceAccount :
+# le script tourne DANS agent-canvas-0 et ne monte jamais le PVC depuis un
+# second pod.
+#
+# DRY_RUN=1 pour un simple inventaire, sans suppression. Test :
+# kubectl create job --from=cronjob/openhands-cleanup-conversation-worktrees \
+#   -n openhands openhands-cleanup-conversation-worktrees-manual
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: openhands-cleanup-conversation-worktrees
+  namespace: openhands
+  labels:
+    app: openhands-cleanup
+spec:
+  # Avant le scan bash_events (04:30) : un dépôt de base n'est protégé par
+  # ses worktrees que tant qu'ils sont enregistrés (.git/worktrees/).
+  schedule: "0 4 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: openhands-cleanup
+        spec:
+          serviceAccountName: openhands-cleanup
+          restartPolicy: OnFailure
+          nodeSelector:
+            node-role.openhands.infra: "true"
+          tolerations:
+            - key: openhands
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
+          volumes:
+            - name: scripts
+              configMap:
+                name: openhands-cleanup-conversation-worktrees
+                defaultMode: 0755
+          containers:
+            - name: cleanup
+              image: docker.io/alpine/k8s:1.32.2
+              imagePullPolicy: IfNotPresent
+              command: ["sh", "/scripts/local.sh"]
+              env:
+                # 0 = suppression réelle ; 1 = inventaire seulement.
+                - name: DRY_RUN
+                  value: "0"
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 128Mi

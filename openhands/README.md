@@ -59,6 +59,28 @@ non-terminal conversation), nothing changed for 7 days, and every git repo
 inside it (root plus two levels) is clean, has no stash and no unpushed commit.
 `DRY_RUN=1` only prints the inventory.
 
+### Conversation worktrees
+
+With the **worktree** execution environment, each conversation works in
+`~/.openhands/conversation-worktrees/<conversation-uuid>/<repo>/`, a
+`git worktree` of the base repository on the conversation's own branch.
+`OH_CONVERSATION_WORKTREE_ROOT` puts that root on the PVC: the agent-server
+default (`/tmp/conversation-worktrees`) is lost on pod restart and counts
+against `ephemeral-storage`.
+
+- Worktrees are purged like conversations: when the
+  `Nettoyage horaire conversations inactives` automation deletes a
+  conversation (`DELETE /api/conversations/{id}`), the agent-server removes its
+  worktree and runs `git worktree prune`. The branch stays in the base repo, so
+  committed work is kept.
+- `openhands-cleanup-conversation-worktrees` (nightly, `04:00`) catches the
+  orphans: a worktree dir with no conversation left (no `conversations/<id>`,
+  no `working_dir` inside it, forks included), unchanged for 24 h and with a
+  clean tree. It deletes it and prunes the base repo. Uncommitted changes and
+  unreadable repos are always kept. `DRY_RUN=1` only prints the inventory.
+- `openhands-cleanup-bash-events` never deletes a base repository that still
+  has registered worktrees or a local branch absent from its remotes.
+
 ### Automation run timeout
 
 `AUTOMATION_MAX_RUN_DURATION=3600` is a **ceiling**, not a default: a run's

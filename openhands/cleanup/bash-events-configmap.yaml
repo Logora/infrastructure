@@ -125,6 +125,17 @@ data:
         if [ -n "$(git -C "$w" status --porcelain 2>/dev/null)" ]; then
           echo "SKIP (git dirty): $w"; continue
         fi
+        # Dépôt de base de worktrees de conversation : leurs conversations
+        # ont un working_dir sous OH_CONVERSATION_WORKTREE_ROOT, donc ce
+        # dépôt paraît non référencé alors qu'il porte leurs objets git.
+        if [ -n "$(ls -A "$w/.git/worktrees" 2>/dev/null)" ]; then
+          echo "SKIP (worktrees enregistres): $w"; continue
+        fi
+        # Les commits d'une conversation restent sur sa branche après la
+        # suppression de son worktree : ne pas les perdre.
+        if [ -n "$(git -C "$w" log --branches --not --remotes --format=%h -1 2>/dev/null)" ]; then
+          echo "SKIP (branche non poussee): $w"; continue
+        fi
       fi
       echo "$w" >> "$TMP/ws_todel.txt"
     done < "$TMP/ws_orphans.txt"
