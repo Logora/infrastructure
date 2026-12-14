@@ -12,7 +12,14 @@
 #      est terminal — COMPLETED / FAILED / CANCELLED / SKIPPED — et que
 #      completed_at (à défaut created_at) date de plus de 24 h ;
 #   2. aucun fichier du workdir n'a été modifié depuis 24 h (garde-fou
-#      anti-course si un process écrit encore).
+#      anti-course si un process écrit encore) ;
+#   3. le `.venv` d'un run terminé est supprimé dès la terminaison, sans le
+#      délai de 24 h : jamais réutilisé (chaque run crée le sien) et les
+#      copies réelles de ~600 Mio ont saturé le PVC — un lien symbolique
+#      vers un venv SDK partagé est simplement délié, jamais suivi ;
+#   4. les venvs SDK partagés (~/.openhands/automation-sdk-venvs) non
+#      référencés par le `.venv` d'un run encore présent et inchangés depuis
+#      7 j sont supprimés (recréés par uv au run suivant).
 # Les conversations d'automation ne sont pas reprenables : être référencé par
 # une conversation ne protège pas un workspace. Ne JAMAIS purger sur le seul
 # critère de récence sans vérifier l'état du run. Un workdir absent de la base
@@ -86,9 +93,11 @@ spec:
                   from uuid import UUID
 
                   RUNS_ROOT = "/home/openhands/.openhands/workspaces/automation-runs"
+                  SDK_VENVS_ROOT = "/home/openhands/.openhands/automation-sdk-venvs"
                   DB_PATH = "/home/openhands/.openhands/automation/automations.db"
                   TERMINAL = ("COMPLETED", "FAILED", "CANCELLED", "SKIPPED")
                   GRACE_SECONDS = 24 * 3600
+                  SDK_ORPHAN_AGE_SECONDS = 7 * 24 * 3600
                   DRY_RUN = os.environ.get("DRY_RUN", "0") == "1"
 
 
@@ -112,8 +121,8 @@ spec:
                       return runs
 
 
-                  def terminal_runs_older_than_a_day(run_ids):
-                      """Return {run_id_hex: timestamp} for terminal runs > 24h."""
+                  def terminal_runs(run_ids):
+                      """Return {run_id_hex: timestamp} for terminal runs."""
                       if not run_ids:
                           return {}
                       conn = sqlite3.connect(
@@ -128,7 +137,6 @@ spec:
                               query = (
                                   "SELECT id, COALESCE(completed_at, created_at) FROM automation_runs "
                                   "WHERE status IN (%s) "
-                                  "AND datetime(COALESCE(completed_at, created_at)) < datetime('now', '-24 hours') "
                                   "AND id IN (%s)"
                                   % (
                                       ",".join("?" * len(TERMINAL)),
@@ -140,6 +148,81 @@ spec:
                       finally:
                           conn.close()
                       return found
+
+
+                  def purge_terminal_run_venvs(runs, terminal):
+                      """Supprime .venv des runs terminés, sans délai de grâce.
+
+                      Le workdir entier attend 24 h (garde-fou ci-dessous),
+                      mais un .venv de run terminé n'est jamais réutilisé :
+                      chaque run crée le sien. Un .venv en symlink vers un
+                      venv SDK partagé est seulement délié (jamais suivi).
+                      """
+                      removed_links = removed_dirs = errors = 0
+                      for run_id in terminal:
+                          path = runs.get(run_id)
+                          if not path:
+                              continue
+                          venv = os.path.join(path, ".venv")
+                          if not os.path.lexists(venv):
+                              continue
+                          if DRY_RUN:
+                              log("DRY-RUN DELETE VENV: %s" % venv)
+                              continue
+                          try:
+                              if os.path.islink(venv):
+                                  os.unlink(venv)
+                                  removed_links += 1
+                              elif os.path.isdir(venv):
+                                  shutil.rmtree(venv)
+                                  removed_dirs += 1
+                          except OSError as exc:
+                              log("ERROR venv %s: %s" % (venv, exc))
+                              errors += 1
+                      log("run venvs: liens retires=%d, reels=%d, erreurs=%d"
+                          % (removed_links, removed_dirs, errors))
+
+
+                  def purge_orphan_sdk_venvs(runs):
+                      """Supprime les venvs SDK partagés orphelins de > 7 j.
+
+                      Référencé = cible d'un symlink .venv d'un run encore
+                      présent sur disque (y compris RUNNING). Un venv
+                      supprimé est recréé par uv au run suivant.
+                      """
+                      if not os.path.isdir(SDK_VENVS_ROOT):
+                          return
+                      referenced = set()
+                      for path in runs.values():
+                          venv = os.path.join(path, ".venv")
+                          if os.path.islink(venv):
+                              referenced.add(
+                                  os.path.basename(os.path.normpath(os.readlink(venv)))
+                              )
+                      cutoff = time.time() - SDK_ORPHAN_AGE_SECONDS
+                      removed = errors = 0
+                      for name in sorted(os.listdir(SDK_VENVS_ROOT)):
+                          if name in referenced:
+                              continue
+                          target = os.path.join(SDK_VENVS_ROOT, name)
+                          if os.path.islink(target) or not os.path.isdir(target):
+                              continue
+                          try:
+                              if os.lstat(target).st_mtime > cutoff:
+                                  continue
+                          except OSError:
+                              continue
+                          if DRY_RUN:
+                              log("DRY-RUN DELETE SDK VENV: %s" % target)
+                              continue
+                          try:
+                              shutil.rmtree(target)
+                              removed += 1
+                              log("DELETE SDK VENV orphan: %s" % target)
+                          except OSError as exc:
+                              log("ERROR sdk venv %s: %s" % (target, exc))
+                              errors += 1
+                      log("sdk venvs orphelins: supprimes=%d, erreurs=%d" % (removed, errors))
 
 
                   def has_recent_activity(path, cutoff):
@@ -167,12 +250,22 @@ spec:
                           return 0
                       runs = scan_runs()
                       log("runs before: %d" % len(runs))
-                      terminal = terminal_runs_older_than_a_day(runs)
-                      log("terminal runs >24h: %d" % len(terminal))
+                      terminal = terminal_runs(runs)
                       cutoff = time.time() - GRACE_SECONDS
+                      cutoff_stamp = time.strftime(
+                          "%Y-%m-%d %H:%M:%S", time.gmtime(cutoff)
+                      )
+                      older = {
+                          rid: stamp
+                          for rid, stamp in terminal.items()
+                          if stamp and stamp < cutoff_stamp
+                      }
+                      log("terminal runs: %d (dont >24h: %d)" % (len(terminal), len(older)))
+                      purge_terminal_run_venvs(runs, terminal)
+                      purge_orphan_sdk_venvs(runs)
                       root = os.path.realpath(RUNS_ROOT)
                       deleted = active = errors = 0
-                      for run_id, stamp in sorted(terminal.items(), key=lambda item: item[1]):
+                      for run_id, stamp in sorted(older.items(), key=lambda item: item[1]):
                           path = runs[run_id]
                           if os.path.islink(path) or not os.path.isdir(path):
                               continue
