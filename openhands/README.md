@@ -79,7 +79,9 @@ against `ephemeral-storage`.
   clean tree. It deletes it and prunes the base repo. Uncommitted changes and
   unreadable repos are always kept. `DRY_RUN=1` only prints the inventory.
 - `openhands-cleanup-bash-events` never deletes a base repository that still
-  has registered worktrees or a local branch absent from its remotes.
+  has a worktree on disk (stale `prunable` entries do not count) or an
+  unpushed conversation branch (`openhands/*`, the default prefix). Without
+  worktrees enabled, its behaviour is unchanged.
 
 ### Automation run timeout
 

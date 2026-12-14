@@ -128,13 +128,22 @@ data:
         # Dépôt de base de worktrees de conversation : leurs conversations
         # ont un working_dir sous OH_CONVERSATION_WORKTREE_ROOT, donc ce
         # dépôt paraît non référencé alors qu'il porte leurs objets git.
-        if [ -n "$(ls -A "$w/.git/worktrees" 2>/dev/null)" ]; then
-          echo "SKIP (worktrees enregistres): $w"; continue
+        # Seuls les worktrees encore présents comptent : une entrée
+        # « prunable » (dossier disparu, ex. /tmp après redémarrage) ne
+        # protège rien.
+        LIVE=$(git -C "$w" worktree list --porcelain 2>/dev/null | awk '
+          /^worktree /{n++; if (n > 1) live++}
+          /^prunable/{if (n > 1) live--}
+          END{print live + 0}')
+        if [ "$LIVE" -gt 0 ]; then
+          echo "SKIP (worktrees presents): $w"; continue
         fi
-        # Les commits d'une conversation restent sur sa branche après la
-        # suppression de son worktree : ne pas les perdre.
-        if [ -n "$(git -C "$w" log --branches --not --remotes --format=%h -1 2>/dev/null)" ]; then
-          echo "SKIP (branche non poussee): $w"; continue
+        # Les commits d'une conversation restent sur sa branche
+        # (préfixe par défaut « openhands/ ») après la suppression de son
+        # worktree : ne pas les perdre. Les autres branches gardent la
+        # politique d'avant (arbre propre suffit).
+        if [ -n "$(git -C "$w" log --branches='openhands/*' --not --remotes --format=%h -1 2>/dev/null)" ]; then
+          echo "SKIP (branche de conversation non poussee): $w"; continue
         fi
       fi
       echo "$w" >> "$TMP/ws_todel.txt"
