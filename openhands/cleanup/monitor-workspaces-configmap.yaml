@@ -4,8 +4,8 @@
 # Contexte :
 # - Chaque run de revue de PR / de triage crée un atelier
 #   `~/.openhands/workspaces/monitor-workspaces/<org>__<repo>-<n>/` : un ou
-#   deux clones git (`api/` + `admin/`, `repo/`…), soit 3,7 Go pour 114
-#   ateliers au 2026-12-10, sur le même PVC 20 Gi que `agent-canvas/`.
+#   deux clones git (`api/` + `admin/`, `repo/`…), ~30 Mo chacun, sur le
+#   même PVC 20 Gi que `agent-canvas/`.
 # - Aucun CronJob ne les purge : `openhands-cleanup` ne traite que
 #   `automation-runs/`, et `openhands-cleanup-bash-events` ne considère que
 #   les dossiers de premier niveau, pas le contenu de `monitor-workspaces/`.

@@ -4,7 +4,7 @@
 # corrélation lit ~800 Mo de conversations — trop lourd toutes les heures.
 # Même RBAC que openhands-cleanup (pods/exec) via le même ServiceAccount.
 #
-# DRY_RUN=1 tant que le volume d'orphelins n'est pas validé. Test :
+# DRY_RUN=1 pour un simple inventaire, sans suppression. Test :
 # kubectl create job --from=cronjob/openhands-cleanup-bash-events \
 #   -n openhands openhands-cleanup-bash-events-manual
 apiVersion: batch/v1
@@ -50,8 +50,6 @@ spec:
               imagePullPolicy: IfNotPresent
               command: ["sh", "/scripts/local.sh"]
               env:
-                # Corrélation corrigée le 2026-10-14 (scan events/*.json inclus) :
-                # 0 workspace orphelin, bash-events quasi stables → purge réelle.
                 - name: DRY_RUN
                   value: "0"
               volumeMounts:

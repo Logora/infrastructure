@@ -33,63 +33,39 @@ Agent Canvas (StatefulSet, PVC for persistent state)
   node so agent code execution does not compete with (or get evicted by)
   your other applications.
 
-### Automation workspaces and text retention (1.32.0+)
+### Automation workspaces
 
-Agent Canvas 1.32.0 (openhands-automation 1.25.x) deletes a run's workspace
-as soon as the run reaches a terminal state, unless the automation has
-`keep_alive=true`. This deployment intentionally leaves `keep_alive` unset:
-automation conversations are **not resumable**, only their text is kept.
+Automation conversations are **not resumable**: only their transcript is kept
+(`~/.openhands/agent-canvas/conversations/<id>/`), until the
+`Nettoyage horaire conversations inactives` automation deletes it
+(`RETENTION_DAYS`). Do not set `keep_alive=true` on automations.
 
-`AUTOMATION_WORKSPACE_RETENTION_SECONDS=0` disables the watchdog's periodic
-sweep (`if workspace_retention_seconds > 0`). Terminal workspaces are kept
-until the hourly `openhands-cleanup` CronJob removes them after a 24 h grace
-period — intentional, so a finished run can still be inspected after the fact.
-Cost: roughly one day of automation workspaces on the PVC (against 10 minutes
-before).
+Run workspaces live in `~/.openhands/workspaces/automation-runs/<run-id>`:
 
-The conversation transcript (`~/.openhands/agent-canvas/conversations/<id>/`,
-`meta.json` + `events/*.json`) remains readable in the UI until the
-`Nettoyage horaire conversations inactives` automation deletes it. Its
-`RETENTION_DAYS` constant is the retention knob — it is independent from
-`AUTOMATION_WORKSPACE_RETENTION_SECONDS`.
+- `AUTOMATION_WORKSPACE_RETENTION_SECONDS=0` disables the watchdog's periodic
+  sweep, so a run that completed normally keeps its workspace for inspection.
+- The hourly `openhands-cleanup` CronJob deletes it once the `automation_runs`
+  row is terminal (COMPLETED/FAILED/CANCELLED/SKIPPED), `completed_at` is older
+  than 24 h and nothing in the directory changed for 24 h. A workspace with no
+  row or a non-terminal status is always kept.
+- Exception: when the watchdog itself ends a run (timeout, missing callback),
+  it deletes the workspace immediately.
 
-`openhands-cleanup` and `openhands-cleanup-bash-events` are backstops for
-leftover workspaces/bash events (crashed or non-terminalized runs, and data
-predating 1.32.0). The hourly `openhands-cleanup` no longer correlates with
-conversations: it deletes a workspace only when the matching `automation_runs`
-row is terminal (COMPLETED/FAILED/CANCELLED/SKIPPED), `completed_at` is older
-than 24 h, and nothing in the directory changed for 24 h. Workspaces with no
-row or an unknown/non-terminal status are always kept. Do not set
-`keep_alive=true` unless resumable automation conversations are explicitly
-wanted.
+`openhands-cleanup-monitor-workspaces` (nightly, `05:15`) purges the PR review /
+triage scratch dirs `~/.openhands/workspaces/monitor-workspaces/<org>__<repo>-<n>/`.
+A dir is deleted only when no existing conversation uses it (its
+`workspace.working_dir`, plus any path cited in the `events/*.json` of a
+non-terminal conversation), nothing changed for 7 days, and every git repo
+inside it (root plus two levels) is clean, has no stash and no unpushed commit.
+`DRY_RUN=1` only prints the inventory.
 
-`openhands-cleanup-monitor-workspaces` (nightly, `05:15`) purges the review
-scratch dirs `~/.openhands/workspaces/monitor-workspaces/<org>__<repo>-<n>/`
-created by the PR review / triage runs (one or two git clones each, ~3.7 GB
-for 114 dirs in Dec 2026). A dir is deleted only when all of these hold:
-no existing conversation uses it (its `workspace.working_dir`, plus — for a
-non-terminal conversation — any path cited in its `events/*.json`); nothing
-in the tree changed for 7 days; and every git repo inside it (root plus up to
-two levels, e.g. `api/`, `admin/`) is clean, has no stash, and has no local
-commit missing from all remotes. `finished`/`error`/`stuck` count as terminal
-(the SDK's `is_terminal()`), so `paused`/`idle`/`running` protect their dir.
-The job runs with `DRY_RUN=0` (real deletion) since the manual dry-run of
-2026-12-10 was reviewed. Set it back to `DRY_RUN=1` to only print the inventory.
+### Automation run timeout
 
-### Automation run timeout (1.32.0+)
-
-`AUTOMATION_MAX_RUN_DURATION=3600` raises the ceiling for the per-automation
-`timeout` (image default: 1800 s). It is a **validation ceiling**, not a
-default: a run resolves to `min(automation.timeout, max_run_duration)`, so
-raising it does not lengthen any existing automation — the stored `timeout`
-must be raised explicitly (UI, or `PATCH /api/automation/v1/{id}` with
-`{"timeout": 3600}`). Automations created without a timeout fall back to
-`AUTOMATION_DEFAULT_RUN_DURATION` (600 s), unaffected by this ceiling.
-
-Worst-case run lifetime is `timeout + AUTOMATION_RUN_TIMEOUT_MARGIN` (default
-120 s). Watch capacity: automation runs share the `OH_MAX_CONCURRENT_RUNS`
-slots with UI conversations, so hour-long automations hold a slot twice as
-long as under the former 30-minute ceiling.
+`AUTOMATION_MAX_RUN_DURATION=3600` is a **ceiling**, not a default: a run's
+timeout is `min(automation.timeout, 3600)`. Raising an automation to one hour
+means setting its own `timeout` (UI, or `PATCH /api/automation/v1/{id}` with
+`{"timeout": 3600}`). Without a timeout a run gets 600 s. Worst-case lifetime
+is `timeout + 120 s` margin, holding one concurrency slot throughout.
 
 ## Prerequisites
 
@@ -184,41 +160,12 @@ helm upgrade agent-canvas ./helm/agent-canvas \
   --namespace openhands --values /path/to/openhands/values.yaml
 ```
 
-> **Upgrading from a release older than 1.32.0**: back up
-> `~/.openhands/automation/automations.db` (or snapshot the PVC) first.
-> Alembic migration 034 is additive; rolling back below 1.32.0 requires
-> restoring the pre-upgrade database because those releases do not know
-> revision 034. Upgrades from 1.32.0 onwards apply their own additive
-> migrations the same way.
-
-> **Upgrading 1.46.0 → 1.54.0** (2026-12-14) : no chart template change —
-> `helm/agent-canvas` only moves `appVersion` (verified by diff) and
-> `docker/entrypoint.sh` is unchanged. The image pins move to
-> `openhands-automation` 1.40.0, `openhands-agent-server` 1.69.0 and
-> extensions 0.46.0. Two **additive** automation migrations run at startup:
-> 044 (`effective_at`, `dedupe_key`, `dimensions` on outcomes) and 045
-> (`dirty_generation` on `automation_git_sync_state`). `automation_runs` is
-> untouched, so the `openhands-cleanup` correlation query still applies.
-> Rolling back to 1.46.0 leaves those columns in place (harmless) but the
-> alembic head 045 is unknown to 1.46.0 — snapshot the PVC first if a
-> rollback must stay possible. Notable: all SDK ACP providers are now
-> surfaced in Settings → Agents, with generalized model discovery.
->
-> **Upgrading 1.33.0 → 1.46.0** (2026-11-26, rev 28) : no database
-> migration and no chart template change — `helm/agent-canvas` only moves
-> `appVersion` (verified by diff; `values.yaml` upstream is byte-identical,
-> only `NOTES.txt` wording changed). The image pins move to
-> `openhands-automation` 1.36.0, `openhands-agent-server` 1.64.1 and
-> extensions 0.44.0. The `automation_runs` schema keeps `status`,
-> `completed_at` and `created_at`, so the hourly `openhands-cleanup`
-> correlation query still applies. Notable entrypoint hardening in this
-> range (no env removed): preflight writability checks (fail fast),
-> `AUTOMATION_KV_SECRET` pinned in `automation-kv-secret.txt` on first
-> start (seeded with the session key — no rotation on upgrade), and the
-> session key is now passed via env instead of process args.
-> No PVC snapshot was taken (policy: snapshot only on breaking changes).
-> Historical caveat: revision 034 was introduced by 1.32.0, so rolling back
-> below 1.31.0 requires restoring the pre-upgrade database.
+> **Before upgrading**, snapshot the PVC (or back up
+> `~/.openhands/automation/automations.db`): automation releases apply
+> additive alembic migrations at startup, and an older release cannot start on
+> a newer schema, so a rollback means restoring that backup. The chart itself
+> usually only moves `appVersion`: diff `helm/agent-canvas` between tags to
+> confirm.
 
 ### 5. Deploy oauth2-proxy
 
@@ -259,41 +206,23 @@ For heavier agentic coding you can switch to a stronger model, e.g.
 `openrouter/anthropic/claude-opus-5` (Claude Opus 5), in the UI at any time.
 OpenRouter exposes every model under the `openrouter/<id>` prefix.
 
-To configure purely via environment instead of the UI, uncomment the
-`config.extraEnv` block at the top of `values.yaml` (it references the
-`openhands-llm` secret) and run the `helm upgrade` above.
+To seed it from the environment instead, add `LLM_MODEL`, `LLM_BASE_URL` and
+`LLM_API_KEY` (from the `openhands-llm` secret) to `config.extraEnv` in
+`values.yaml`; the seed only applies on first boot.
 
 ## Runtime concurrency
 
-`config.extraEnv` sets two related caps:
+`config.extraEnv` sets two caps:
 
-- `OH_MAX_CONCURRENT_RUNS=12` — the agent-server's hard limit for concurrent
-  conversations, shared between the UI and automations. Past it the server
-  answers 429 and has no queue of its own.
-- `AUTOMATION_MAX_CONCURRENT_RUNS=6` — automations-only cap, enforced by the
-  automation service dispatcher, which counts RUNNING runs and admits at most
-  the remaining headroom per poll (`dispatcher.py`,
-  `dispatch_pending_runs`). The rest stay PENDING in `automation_runs`, which
-  acts as the queue, and start as slots free. Keeping it below the
-  agent-server cap stops automations from taking every slot and drawing 429s.
+- `OH_MAX_CONCURRENT_RUNS=12`: concurrent conversations on the agent-server,
+  shared by the UI and automations. Past it the server answers 429.
+- `AUTOMATION_MAX_CONCURRENT_RUNS=6`: concurrent automation runs. The
+  dispatcher admits only the remaining headroom per poll; the rest stay
+  PENDING in `automation_runs` and start as slots free. This keeps room for
+  the UI, because a 429 at conversation start fails the run without retry.
 
-Requires **openhands-automation >= 1.33.0** (first release with
-`max_concurrent_runs`), shipped by **Agent Canvas >= 1.43.0**. On an older
-build `pydantic-settings` ignores the variable silently, leaving automations
-uncapped: check the running version with
-`curl -s $AUTOMATION_URL/api/automation/openapi.json | jq -r .info.version`.
-
-Two consequences worth knowing in local mode (this deployment, i.e.
-`AUTOMATION_AGENT_SERVER_URL` unset):
-
-- The 6-hour `AUTOMATION_DEFER_MAX_AGE_SECONDS` ceiling does **not** apply.
-  `deferred_until` is only written on `ConcurrencyLimitReachedError`, raised
-  by the cloud backend alone; here a capped run simply stays PENDING with no
-  age limit. Watch the backlog with
-  `GET /api/automation/v1/{automation_id}/runs`.
-- A 429 at conversation start is **not** retried: the run is marked FAILED
-  (provisioning retries only cover sandbox acquisition). The automation cap is
-  what keeps runs away from that edge.
+In local mode (`AUTOMATION_AGENT_SERVER_URL` unset) PENDING runs have no age
+limit. Watch the backlog with `GET /api/automation/v1/{automation_id}/runs`.
 
 ## ACP agent: OpenCode
 
@@ -422,47 +351,27 @@ kubectl label node <node-name> node-role.openhands.infra-
   `kubectl -n openhands patch pvc data-agent-canvas-0 -p '{"spec":{"resources":{"requests":{"storage":"50Gi"}}}}'`.
 - **500 `No space left on device` (`Errno 28`) with free GBs left**: the
   filesystem is out of **inodes** (`df -i` shows 100% `IUse%`), not bytes.
-  Automation runs leave workdirs in
-  `~/.openhands/workspaces/automation-runs/<run-id>`. Two layers reclaim them:
-  the native watchdog sweep (terminal run + 10 min) and, hourly, the
-  `openhands-cleanup` CronJob (see `./cleanup/`) for pre-1.32.0 residue and
-  workspaces the native sweep missed. CronJob policy: `automation_runs.status`
-  terminal AND `completed_at` > 24 h AND no file mtime < 24 h. Conversation
-  references are ignored on purpose (automation conversations are not
-  resumable since 1.32.0); a workspace without a run row or with a
-  non-terminal status is always kept. (Incident 2026-10-14: the former
-  "keep 5 newest" policy deleted workdirs of 192 live conversations -> bash
-  FileNotFoundError on resume. Never purge on recency alone without checking
-  the run status.)
-  Manual fallback:
+  Automation workspaces are reclaimed by `openhands-cleanup` (hourly, see
+  [Automation workspaces](#automation-workspaces)). Never purge on recency
+  alone without checking the run status: live conversations would lose their
+  workdir (`FileNotFoundError` on resume).
   ```bash
   kubectl -n openhands exec statefulset/agent-canvas -- df -i /home/openhands/.openhands
   kubectl create job --from=cronjob/openhands-cleanup -n openhands openhands-cleanup-manual
   ```
-  `agent-canvas/bash_events/` (store global des sorties bash, non purgé par le
-  `DELETE` des conversations) est purgé quotidiennement par
-  `openhands-cleanup-bash-events` (corrélation : seuls les command-id non
-  référencés par une conversation existante, +24h — 277k fichiers / ~760 Mo
-  récupérés le 2026-10-14, inodes 71 % → 50 %). Même job, même corrélation
-  pour les workspaces abandonnés (non référencés, inactifs 7j, git propre) —
-  hors `automation-runs` (horaire) et `automation-state` (jamais touché).
-  Attention : les conversations référencent des workspaces aussi dans leurs
-  `events/*.json`, pas seulement `meta.json` (`working_dir`) — toute
-  corrélation meta-only produit des faux orphelins (vécu : 67 faux positifs,
-  sauvés par la garde 7j).
-  `monitor-workspaces/` (ateliers de revue de PR) est purgé à part, chaque
-  nuit à 05:15, par `openhands-cleanup-monitor-workspaces` (dry-run par
-  défaut, voir la section précédente) :
+  `agent-canvas/bash_events/` (bash outputs, not removed when a conversation
+  is deleted) and abandoned workspaces (unreferenced, idle 7 days, clean git)
+  are purged daily by `openhands-cleanup-bash-events`. Conversations reference
+  workspaces in their `events/*.json` too, not only `meta.json`: any
+  correlation must read both. `monitor-workspaces/` is purged nightly:
   ```bash
   kubectl create job --from=cronjob/openhands-cleanup-monitor-workspaces \
     -n openhands openhands-cleanup-monitor-workspaces-manual
   kubectl -n openhands logs job/openhands-cleanup-monitor-workspaces-manual
   ```
-  Remaining inode hogs (Oct 2026, tous référencés donc conservés) :
-  Secondary cleanup (only if pressure returns): `node_modules` in the
-  cloned workspaces (reinstallable via `pnpm install`) and the duplicated
-  `.pnpm-store` copies (`pnpm store prune`). Never delete
-  `agent-canvas/conversations` without a backup — that is user data.
+  If pressure returns: `node_modules` in cloned workspaces (`pnpm install`
+  restores them) and duplicated `.pnpm-store` copies (`pnpm store prune`).
+  Never delete `agent-canvas/conversations` without a backup: it is user data.
 
 ## Security notes
 
