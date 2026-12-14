@@ -120,6 +120,16 @@ config:
     # jamais évincée.
     - name: OH_CONVERSATION_IDLE_TTL_SECONDS
       value: "300"
+    # ── Worktrees de conversation ────────────────────────────────────
+    # Environnement « worktree » : chaque conversation travaille dans
+    # <racine>/<id>/<repo>, sur la branche de la conversation. Le défaut
+    # (/tmp/conversation-worktrees) est sur le disque éphémère du pod : perdu
+    # au redémarrage et compté dans ephemeral-storage. On le met sur le PVC,
+    # hors de workspaces/. L'agent-server supprime le worktree au DELETE de
+    # la conversation (la branche reste dans le dépôt de base) ; les orphelins
+    # sont purgés par openhands-cleanup-conversation-worktrees.
+    - name: OH_CONVERSATION_WORKTREE_ROOT
+      value: "/home/openhands/.openhands/conversation-worktrees"
     # ── Télémétrie désactivée ────────────────────────────────────────
     # VITE_POSTHOG_API_KEY est cuit dans l'image et recopié par
     # l'entrypoint vers l'automation : il faut le vider explicitement.

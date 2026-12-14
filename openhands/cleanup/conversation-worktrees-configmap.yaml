@@ -1,0 +1,267 @@
+# Purge des worktrees de conversation orphelins
+# (voir cronjob-conversation-worktrees.yaml).
+#
+# Contexte :
+# - Environnement d'exécution « worktree » : l'agent-server crée, pour chaque
+#   conversation, `<racine>/<conversation-uuid>/<repo>/` (`git worktree add`
+#   sur la branche de la conversation). Racine :
+#   OH_CONVERSATION_WORKTREE_ROOT (values.yaml), sur le PVC.
+# - Chemin normal : l'automation « Nettoyage horaire conversations inactives »
+#   supprime les conversations inactives depuis 14 j par
+#   `DELETE /api/conversations/{id}` ; l'agent-server supprime alors le
+#   worktree puis lance `git worktree prune` sur le dépôt de base. La branche
+#   reste dans le dépôt de base : les commits ne sont pas perdus.
+# - Ce job ne traite que les orphelins : worktree dont la conversation
+#   n'existe plus (suppression échouée, conversation effacée hors API,
+#   redémarrage pendant la suppression). Il fait la même chose que
+#   l'agent-server : suppression du dossier puis `git worktree prune`.
+#
+# Politique (conditions cumulatives) :
+#   1. le dossier porte un UUID canonique (sinon il n'est pas à nous) ;
+#   2. aucune conversation `conversations/<uuid.hex>/` n'existe, et aucune
+#      conversation (fork compris) n'a son `workspace.working_dir` dedans ;
+#   3. aucun fichier du dossier n'a été modifié depuis 24 h ;
+#   4. chaque worktree a un arbre propre : les modifications non commitées
+#      n'existent que là. Un worktree dont le statut git ne peut pas être lu
+#      (dépôt de base disparu, uid différent) est conservé ;
+#   5. DRY_RUN=1 : inventaire seul, aucune suppression.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openhands-cleanup-conversation-worktrees
+  namespace: openhands
+  labels:
+    app: openhands-cleanup
+data:
+  local.sh: |
+    #!/bin/sh
+    # Tourne dans le pod CronJob : exécute le script dans agent-canvas-0.
+    set -u
+    kubectl -n openhands exec -i agent-canvas-0 -- \
+      env DRY_RUN="${DRY_RUN:-1}" python3 - < /scripts/cleanup.py
+  cleanup.py: |
+    import json
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+    from uuid import UUID
+
+    ROOT = os.environ.get(
+        "ROOT", "/home/openhands/.openhands/conversation-worktrees"
+    )
+    CONVS = os.environ.get(
+        "CONVS", "/home/openhands/.openhands/agent-canvas/conversations"
+    )
+    DRY_RUN = os.environ.get("DRY_RUN", "1") == "1"
+    GRACE_SECONDS = 24 * 3600
+
+
+    def log(message):
+        print(message, flush=True)
+
+
+    def load_json(path):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return json.load(handle)
+        except (OSError, ValueError):
+            return None
+
+
+    def top_dir(working_dir, root_real):
+        """Dossier de premier niveau sous ROOT contenant working_dir."""
+        if not working_dir:
+            return None
+        try:
+            rel = os.path.relpath(os.path.realpath(working_dir), root_real)
+        except ValueError:
+            return None
+        if rel == "." or rel.startswith(".."):
+            return None
+        return rel.split(os.sep)[0]
+
+
+    def conversations(root_real):
+        """(ids hex existants, {dossier: conversation qui y travaille})."""
+        ids = set()
+        owners = {}
+        for conv_id in os.listdir(CONVS):
+            conv_dir = os.path.join(CONVS, conv_id)
+            if not os.path.isdir(conv_dir):
+                continue
+            ids.add(conv_id)
+            for filename in ("meta.json", "base_state.json"):
+                data = load_json(os.path.join(conv_dir, filename))
+                if not isinstance(data, dict):
+                    continue
+                name = top_dir(
+                    (data.get("workspace") or {}).get("working_dir"), root_real
+                )
+                if name:
+                    owners.setdefault(name, conv_id)
+        return ids, owners
+
+
+    def git(cwd, *args):
+        """(code de retour, sortie) ; 1 si git ne peut pas tourner."""
+        command = [
+            "git",
+            "-c",
+            "safe.directory=*",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "gc.auto=0",
+            "-C",
+            cwd,
+            *args,
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return 1, ""
+        return result.returncode, result.stdout.strip()
+
+
+    def worktrees(path):
+        """Worktrees directs du dossier : leur `.git` est un fichier."""
+        return [
+            os.path.join(path, name)
+            for name in sorted(os.listdir(path))
+            if not os.path.islink(os.path.join(path, name))
+            and os.path.isfile(os.path.join(path, name, ".git"))
+        ]
+
+
+    def inspect(path):
+        """(raison de garder ou None, dépôts de base à pruner)."""
+        repos = []
+        for worktree in worktrees(path):
+            label = os.path.basename(worktree)
+            code, common = git(
+                worktree, "rev-parse", "--path-format=absolute", "--git-common-dir"
+            )
+            if code != 0 or not common:
+                return "git-illisible (%s)" % label, []
+            code, status = git(worktree, "--no-optional-locks", "status",
+                               "--porcelain")
+            if code != 0:
+                return "git-illisible (%s)" % label, []
+            if status:
+                return "git-modifie (%s)" % label, []
+            repos.append(common)
+        return None, repos
+
+
+    def last_change(path, cutoff):
+        """mtime la plus récente de l'arbre (arrêt au premier fichier récent)."""
+        try:
+            newest = os.lstat(path).st_mtime
+        except OSError:
+            return None
+        if newest > cutoff:
+            return newest
+        for current, dirs, files in os.walk(path):
+            for name in dirs + files:
+                try:
+                    stamp = os.lstat(os.path.join(current, name)).st_mtime
+                except OSError:
+                    return None
+                if stamp > cutoff:
+                    return stamp
+                newest = max(newest, stamp)
+        return newest
+
+
+    def main():
+        if not os.path.isdir(ROOT):
+            log("pas de dossier %s, rien a faire" % ROOT)
+            return 0
+        if not os.path.isdir(CONVS):
+            log("pas de dossier %s : purge refusee" % CONVS)
+            return 1
+
+        root_real = os.path.realpath(ROOT)
+        ids, owners = conversations(root_real)
+        log("conversations : %d, worktrees cites en working_dir : %d"
+            % (len(ids), len(owners)))
+
+        cutoff = time.time() - GRACE_SECONDS
+        to_delete = []
+        for name in sorted(os.listdir(ROOT)):
+            path = os.path.join(ROOT, name)
+            if os.path.islink(path) or not os.path.isdir(path):
+                continue
+            try:
+                conv = UUID(name)
+            except ValueError:
+                log("IGNORE (pas un UUID) : %s" % name)
+                continue
+            if str(conv) != name:
+                log("IGNORE (pas un UUID canonique) : %s" % name)
+                continue
+            if os.path.dirname(os.path.realpath(path)) != root_real:
+                log("GARDE (hors racine) : %s" % name)
+                continue
+            if conv.hex in ids:
+                log("GARDE (conversation existante) : %s" % name)
+                continue
+            if name in owners:
+                log("GARDE (working_dir de %s) : %s" % (owners[name], name))
+                continue
+            newest = last_change(path, cutoff)
+            if newest is None:
+                log("GARDE (arbre illisible) : %s" % name)
+                continue
+            if newest > cutoff:
+                log("GARDE (activite il y a %.1fh) : %s"
+                    % ((time.time() - newest) / 3600.0, name))
+                continue
+            problem, repos = inspect(path)
+            if problem:
+                log("GARDE (%s) : %s" % (problem, name))
+                continue
+            to_delete.append((name, repos))
+
+        log("worktrees orphelins a supprimer : %d" % len(to_delete))
+        deleted = errors = 0
+        for name, repos in to_delete:
+            path = os.path.join(ROOT, name)
+            if DRY_RUN:
+                log("DRY-RUN DELETE : %s" % name)
+                continue
+            try:
+                shutil.rmtree(path)
+            except OSError as exc:
+                log("ECHEC : %s : %s" % (name, exc))
+                errors += 1
+                continue
+            deleted += 1
+            log("DELETE : %s" % name)
+            # Comme l'agent-server : retire l'entrée du worktree disparu,
+            # la branche de la conversation reste.
+            for repo in sorted(set(repos)):
+                code, _ = git(repo, "worktree", "prune")
+                if code != 0:
+                    log("ECHEC prune : %s" % repo)
+
+        if DRY_RUN:
+            log("DRY-RUN : aucune suppression")
+        else:
+            log("supprimes : %d, echecs : %d" % (deleted, errors))
+        stats = os.statvfs(ROOT)
+        used = stats.f_files - stats.f_ffree
+        log("inodes utilises : %d/%d (%.0f%%)"
+            % (used, stats.f_files, 100.0 * used / stats.f_files))
+        return 1 if errors else 0
+
+
+    sys.exit(main())
