@@ -233,9 +233,14 @@ applies to every conversation started afterwards; running conversations keep
 the agent they started with.
 
 1. **Settings → Agents**: Agent = **ACP**, Preset = **OpenCode**. Replace the
-   default command with a pinned one, so a new OpenCode release never lands
-   in production unannounced:
-   `npx -y opencode-ai@1.19.6 acp`
+   default command with:
+   `env npm_config_cache=/home/openhands/.openhands/npm-cache npx -y opencode-ai@1.19.6 acp`
+   - the version is pinned, so a new OpenCode release never lands in
+     production unannounced;
+   - the npm cache is set for this process only and lives on the PVC: OpenCode
+     is downloaded once, not after every pod restart, while the agents' own
+     `npm install` keep using the ephemeral `~/.npm`. To upgrade OpenCode,
+     change the version; to reclaim space, delete that directory.
 2. **Credentials**: OpenCode manages its own LLM — the OpenRouter key and model
    in Settings → LLM are **not** passed to it, and Canvas ignores custom base
    URLs for OpenCode. Add credentials as global secrets in **Settings →
@@ -247,8 +252,6 @@ the agent they started with.
      `~/.local/share/opencode/auth.json`) for OpenCode Zen.
    Without any credential OpenCode silently falls back to OpenCode Zen's free
    models (`opencode/big-pickle`) — do not run production like that.
-3. The npm cache lives on the PVC (`npm_config_cache` in `values.yaml`), so the
-   package is downloaded once, not after every pod restart.
 
 Verify before relying on it (not documented upstream): scheduled and
 Slack-triggered automations pick up the ACP agent, `GITHUB_TOKEN` is

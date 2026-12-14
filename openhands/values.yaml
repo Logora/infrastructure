@@ -133,11 +133,6 @@ config:
       value: "1"
     - name: AGENT_CANVAS_DISABLE_TELEMETRY
       value: "1"
-    # ── Agent ACP OpenCode ───────────────────────────────────────────
-    # OpenCode est lancé via npx (README « ACP agent: OpenCode ») : cache npm
-    # sur le PVC pour ne pas le retélécharger à chaque redémarrage du pod.
-    - name: npm_config_cache
-      value: "/home/openhands/.openhands/npm-cache"
 
 # ── Secrets explicites ────────────────────────────────────────────────────
 # Clé de session unique du stack (UI, agent-server, automation). Ne pas la
