@@ -256,7 +256,7 @@ To seed it from the environment instead, add `LLM_MODEL`, `LLM_BASE_URL` and
 
 - `OH_MAX_CONCURRENT_RUNS=12`: concurrent conversations on the agent-server,
   shared by the UI and automations. Past it the server answers 429.
-- `AUTOMATION_MAX_CONCURRENT_RUNS=6`: concurrent automation runs. The
+- `AUTOMATION_MAX_CONCURRENT_RUNS=10`: concurrent automation runs. The
   dispatcher admits only the remaining headroom per poll; the rest stay
   PENDING in `automation_runs` and start as slots free. This keeps room for
   the UI, because a 429 at conversation start fails the run without retry.
