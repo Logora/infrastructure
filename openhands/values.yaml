@@ -171,6 +171,14 @@ config:
     # large ne ferait qu'élargir le nombre de runs qui repartent en 429.
     - name: AUTOMATION_DISPATCHER_BATCH_SIZE
       value: "6"
+    # ── Agent ACP OpenCode ───────────────────────────────────────────
+    # OpenCode n'est pas embarqué dans l'image : l'agent-server le lance via
+    # `npx -y opencode-ai@<version> acp` (commande saisie dans Settings →
+    # Agents, cf. README « ACP agent: OpenCode »). Par défaut le cache npm
+    # est ~/.npm, hors PVC : chaque redémarrage du pod retéléchargerait le
+    # paquet au premier run. On le place sur le PVC (subPath openhands).
+    - name: npm_config_cache
+      value: "/home/openhands/.openhands/npm-cache"
 
 # ── Secrets explicites ────────────────────────────────────────────────────
 # Session key historiquement auto-générée par l'entrypoint et persistée sur
