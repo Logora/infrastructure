@@ -26,7 +26,9 @@
 #      (`api/`, `admin/`, `repo/`…) — a un arbre propre, aucun stash et aucun
 #      commit local absent de tous les remotes. Un dépôt sans remote mais avec
 #      des commits est conservé, ainsi qu'un dépôt dont le statut git ne peut
-#      pas être lu (uid différent, corbeille cassée) ;
+#      pas être lu (uid différent, corbeille cassée). Exception : un dépôt
+#      racine sans aucun commit dont les seules entrées non suivies sont les
+#      sous-dépôts clones (vérifiés pour eux-mêmes) ne bloque pas la purge ;
 #   4. DRY_RUN=1 : inventaire seul, aucune suppression.
 #
 # git est toujours appelé en lecture seule (`--no-optional-locks`,
@@ -106,7 +108,13 @@ data:
 
 
     def referenced_by_working_dir():
-        """atelier -> conversation qui le déclare comme working_dir."""
+        """atelier -> conversation non terminale qui le déclare comme working_dir.
+
+        Une conversation terminée ne protège plus son atelier : sans ce
+        filtre, le working_dir d'une conversation finie gardait l'atelier
+        indéfiniment, contrairement à la politique (seules les tâches non
+        terminées protègent). Un statut illisible (None) protège toujours.
+        """
         owners = {}
         statuses = {}
         for conv_id in sorted(os.listdir(CONVS)):
@@ -115,7 +123,7 @@ data:
                 continue
             name, status = conversation_owner(conv_dir)
             statuses[conv_id] = status
-            if name:
+            if name and status not in TERMINAL:
                 owners.setdefault(name, conv_id)
         return owners, statuses
 
@@ -201,13 +209,30 @@ data:
         return repos
 
 
+    def _only_subrepo_entries(repo, status, repos_real):
+        """True si chaque entrée non suivie de `status` est un sous-dépôt."""
+        for line in status.splitlines():
+            if not line.startswith("?? "):
+                return False
+            rel = line[3:].strip().strip('"').rstrip("/")
+            candidate = os.path.realpath(os.path.join(repo, rel))
+            if candidate in repos_real:
+                continue
+            if os.path.exists(os.path.join(candidate, ".git")):
+                continue
+            return False
+        return True
+
+
     def git_problem(path):
         """None si tous les dépôts sont propres et poussés, sinon la raison.
 
         Tout code de retour inattendu (index corrompu, dépôt illisible,
         timeout) est traité comme « on ne sait pas » : le dossier est gardé.
         """
-        for repo in git_repos(path):
+        repos = git_repos(path)
+        repos_real = {os.path.realpath(r) for r in repos}
+        for repo in repos:
             label = os.path.relpath(repo, path)
             label = "" if label == "." else " (%s)" % label
             code, _ = git(repo, "rev-parse", "--git-dir")
@@ -222,8 +247,14 @@ data:
                 return "git-illisible%s" % label
             if status:
                 # Dépôt sans commit : un clone interrompu ne perd rien, mais
-                # des fichiers non commités sont du travail.
+                # des fichiers non commités sont du travail. Exception : le
+                # dépôt racine de l'atelier, initialisé sans commit, dont les
+                # seules entrées non suivies sont les sous-dépôts clones —
+                # ceux-ci sont vérifiés pour eux-mêmes plus loin dans la
+                # boucle et ne portent aucun travail propre au racine.
                 if not has_head:
+                    if _only_subrepo_entries(repo, status, repos_real):
+                        continue
                     return "git-fichiers-non-commites%s" % label
                 return "git-modifie%s" % label
             if not has_head:
