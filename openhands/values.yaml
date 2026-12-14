@@ -14,6 +14,11 @@
 # volume. Keep the drives network-attached so state survives node
 # replacement. storageClassName must be a ReadWriteOnce-capable block
 # StorageClass present in your cluster (update to match your provider).
+# ~/.agents holds the user skills (~/.agents/skills, written hourly by the
+# "Import des skills" automation and read by OpenHands and OpenCode). Mounted
+# from the PVC so a pod restart does not leave the agents without skills
+# until the next import. Its subPath sits under `openhands/`, so the same
+# files are also visible at ~/.openhands/home-agents.
 persistence:
   enabled: true
   storageClassName: csi-cinder-high-speed
@@ -25,6 +30,8 @@ persistence:
       subPath: openhands
     - mountPath: /home/openhands/workspace
       subPath: workspace
+    - mountPath: /home/openhands/.agents
+      subPath: openhands/home-agents
 
 # ── Ingress ─────────────────────────────────────────────────────────────────
 # TLS auto-provisioned by cert-manager (Let's Encrypt). Long WebSocket

@@ -81,6 +81,24 @@ against `ephemeral-storage`.
 - `openhands-cleanup-bash-events` never deletes a base repository that still
   has registered worktrees or a local branch absent from its remotes.
 
+### User skills
+
+The `Import des skills` automation writes the Logora skills to
+`~/.agents/skills` every hour, from the `Logora/agent` repository. OpenHands
+loads them at conversation launch, and OpenCode reads that directory too.
+`~/.agents` is mounted from the PVC (`subPath: openhands/home-agents`, also
+visible at `~/.openhands/home-agents`), so the skills survive a pod restart.
+Without it the directory was on the container's ephemeral disk: after each
+restart the agents ran without skills until the next hourly import.
+
+To refresh the skills without waiting for the cron:
+
+```bash
+kubectl -n openhands exec statefulset/agent-canvas -- sh -c \
+  'curl -s -X POST -H "Authorization: Bearer $AUTOMATION_LOCAL_API_KEY" \
+   http://127.0.0.1:18001/api/automation/v1/<import-automation-id>/dispatch'
+```
+
 ### Automation run timeout
 
 `AUTOMATION_MAX_RUN_DURATION=3600` is a **ceiling**, not a default: a run's
