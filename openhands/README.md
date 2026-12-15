@@ -254,12 +254,14 @@ To seed it from the environment instead, add `LLM_MODEL`, `LLM_BASE_URL` and
 
 `config.extraEnv` sets two caps:
 
-- `OH_MAX_CONCURRENT_RUNS=12`: concurrent conversations on the agent-server,
+- `OH_MAX_CONCURRENT_RUNS=10`: concurrent conversations on the agent-server,
   shared by the UI and automations. Past it the server answers 429.
-- `AUTOMATION_MAX_CONCURRENT_RUNS=10`: concurrent automation runs. The
-  dispatcher admits only the remaining headroom per poll; the rest stay
+- `AUTOMATION_MAX_CONCURRENT_RUNS=6`: concurrent automation runs. The
+  dispatcher admits only the remaining headroom per poll (at most
+  `AUTOMATION_DISPATCHER_BATCH_SIZE=3` runs per pass); the rest stay
   PENDING in `automation_runs` and start as slots free. This keeps room for
-  the UI, because a 429 at conversation start fails the run without retry.
+  the UI (4 of 10 slots), because a 429 at conversation start fails the run
+  without retry.
 
 In local mode (`AUTOMATION_AGENT_SERVER_URL` unset) PENDING runs have no age
 limit. Watch the backlog with `GET /api/automation/v1/{automation_id}/runs`.
@@ -313,7 +315,7 @@ the agent they started with.
 Verify before relying on it (not documented upstream): scheduled and
 Slack-triggered automations pick up the ACP agent, `GITHUB_TOKEN` is
 available to OpenCode for `git push` / `gh pr`, and memory stays within the
-12Gi limit at 12 concurrent runs (one extra Node process per conversation).
+12Gi limit at 10 concurrent runs (one extra Node process per conversation).
 Rollback: Settings → Agents → OpenHands.
 
 ## GitHub integration & PR automation

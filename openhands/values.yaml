@@ -99,17 +99,20 @@ config:
     - name: AUTOMATION_MAX_RUN_DURATION
       value: "3600"
     # Conversations simultanées max (UI + automations). Au-delà, 429.
+    # 10 sessions ACP ≈ 3,5 Gio de PSS au plafond, contre ~4,2 Gio à 12.
     - name: OH_MAX_CONCURRENT_RUNS
-      value: "12"
+      value: "10"
     # Runs d'automation simultanés max. Les suivants restent PENDING (sans
     # limite d'âge en mode local) jusqu'à libération d'un créneau. Garde de
-    # la place pour l'UI : un 429 au démarrage fait échouer le run sans retry.
+    # la place pour l'UI (4 slots sur 10) : un 429 au démarrage fait échouer
+    # le run sans retry.
     - name: AUTOMATION_MAX_CONCURRENT_RUNS
-      value: "10"
-    # Runs récupérés par passe du dispatcher ; les admissions restent bornées
-    # par AUTOMATION_MAX_CONCURRENT_RUNS.
-    - name: AUTOMATION_DISPATCHER_BATCH_SIZE
       value: "6"
+    # Runs récupérés par passe du dispatcher ; les admissions restent bornées
+    # par AUTOMATION_MAX_CONCURRENT_RUNS. Borne les rafales d'admission
+    # simultanées observées le 2026-12-15 (3 runs Réconciliateur d'un coup).
+    - name: AUTOMATION_DISPATCHER_BATCH_SIZE
+      value: "3"
     # ── Workspaces automation ────────────────────────────────────────
     # 0 désactive la purge périodique du watchdog : les workspaces des runs
     # terminés normalement sont gardés 24 h pour inspection, puis supprimés
