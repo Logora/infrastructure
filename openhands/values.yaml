@@ -122,11 +122,22 @@ config:
     # VS Code intégré non utilisé.
     - name: OH_ENABLE_VSCODE
       value: "false"
-    # Éviction des conversations inactives après 5 min (défaut 20 min) ;
-    # elles se réhydratent depuis le PVC. Une conversation active n'est
-    # jamais évincée.
+    # Éviction des conversations inactives après 1 min (défaut 20 min) :
+    # la boucle d'éviction tourne toutes les max(60, TTL/2) s et libère le
+    # trio de processus OpenCode résident (~350 Mio PSS par session ACP)
+    # des conversations finies ou inactives. Elles se réhydratent depuis le
+    # PVC. Une conversation active, avec un subscriber UI, ou avec un bash
+    # en cours n'est jamais évincée.
     - name: OH_CONVERSATION_IDLE_TTL_SECONDS
-      value: "300"
+      value: "60"
+    # Allocateur des processus Python long-lived (agent-server, uvicorn,
+    # ~1,2 Gio de PSS privés mesurés) : malloc système plutôt que pymalloc,
+    # et arènes glibc bornées à 2, pour limiter la rétention de pages après
+    # les pics. Efficacité mesurée en PSS après déploiement (voir PR).
+    - name: PYTHONMALLOC
+      value: "malloc"
+    - name: MALLOC_ARENA_MAX
+      value: "2"
     # ── Worktrees de conversation ────────────────────────────────────
     # Environnement « worktree » : chaque conversation travaille dans
     # <racine>/<id>/<repo>, sur la branche de la conversation. Le défaut

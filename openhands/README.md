@@ -264,6 +264,18 @@ To seed it from the environment instead, add `LLM_MODEL`, `LLM_BASE_URL` and
 In local mode (`AUTOMATION_AGENT_SERVER_URL` unset) PENDING runs have no age
 limit. Watch the backlog with `GET /api/automation/v1/{automation_id}/runs`.
 
+Memory hygiene (following the 2026-12-15 OOMKill of `agent-canvas-0`):
+
+- `OH_CONVERSATION_IDLE_TTL_SECONDS=60`: the eviction loop
+  (`max(60, TTL/2)` s cadence) unloads finished/inactive conversations and
+  frees their resident OpenCode process trio (~350 MiB PSS per ACP session).
+  Evicted conversations re-hydrate from the PVC; a conversation is never
+  evicted while running, while a UI subscriber is attached, or while a
+  conversation-scoped bash command runs.
+- `PYTHONMALLOC=malloc` and `MALLOC_ARENA_MAX=2`: system malloc and bounded
+  glibc arenas for the long-lived Python servers (measured ~1.2 GiB of
+  private PSS), limiting page retention after peaks.
+
 ## ACP agent: OpenCode
 
 Agent Canvas can drive an external agent over ACP instead of the native
