@@ -275,6 +275,11 @@ Memory hygiene (following the 2026-12-15 OOMKill of `agent-canvas-0`):
 - `PYTHONMALLOC=malloc` and `MALLOC_ARENA_MAX=2`: system malloc and bounded
   glibc arenas for the long-lived Python servers (measured ~1.2 GiB of
   private PSS), limiting page retention after peaks.
+- Pod memory limit raised from 10 Gi to 12 Gi: the dedicated node has
+  13.4 GiB allocatable (15.2 GiB capacity) and hosts only agent-canvas,
+  oauth2-proxy (128 Mi) and kube-system (~330 Mi of limits), leaving
+  ~1.4 GiB allocatable of margin. Requests stay at 2 Gi, so scheduling is
+  unchanged.
 
 ## ACP agent: OpenCode
 
@@ -308,7 +313,7 @@ the agent they started with.
 Verify before relying on it (not documented upstream): scheduled and
 Slack-triggered automations pick up the ACP agent, `GITHUB_TOKEN` is
 available to OpenCode for `git push` / `gh pr`, and memory stays within the
-10Gi limit at 12 concurrent runs (one extra Node process per conversation).
+12Gi limit at 12 concurrent runs (one extra Node process per conversation).
 Rollback: Settings → Agents → OpenHands.
 
 ## GitHub integration & PR automation

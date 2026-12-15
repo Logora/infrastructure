@@ -204,7 +204,10 @@ resources:
     ephemeral-storage: 2Gi
   limits:
     cpu: "4"
-    # Nœud 16 Go (14,1 Gi allocatable, ~3 Gi hors pod) : 10Gi laisse ~1 Gi
-    # de marge.
-    memory: 10Gi
+    # Nœud 16 Go : 15,2 Gio de capacité, 13,4 Gio allouables mesurés
+    # (réserves kube-system incluses). Seuls agent-canvas, oauth2-proxy
+    # (128 Mio) et kube-system (~330 Mio de limites) tournent sur ce nœud :
+    # 12 Gio laisse ~1,4 Gio allouables de marge. Les requests restent à
+    # 2 Gio, donc l'ordonnancement est inchangé.
+    memory: 12Gi
     ephemeral-storage: 10Gi
