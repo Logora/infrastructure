@@ -254,15 +254,34 @@ To seed it from the environment instead, add `LLM_MODEL`, `LLM_BASE_URL` and
 
 `config.extraEnv` sets two caps:
 
-- `OH_MAX_CONCURRENT_RUNS=12`: concurrent conversations on the agent-server,
+- `OH_MAX_CONCURRENT_RUNS=10`: concurrent conversations on the agent-server,
   shared by the UI and automations. Past it the server answers 429.
-- `AUTOMATION_MAX_CONCURRENT_RUNS=10`: concurrent automation runs. The
-  dispatcher admits only the remaining headroom per poll; the rest stay
+- `AUTOMATION_MAX_CONCURRENT_RUNS=6`: concurrent automation runs. The
+  dispatcher admits only the remaining headroom per poll (at most
+  `AUTOMATION_DISPATCHER_BATCH_SIZE=3` runs per pass); the rest stay
   PENDING in `automation_runs` and start as slots free. This keeps room for
-  the UI, because a 429 at conversation start fails the run without retry.
+  the UI (4 of 10 slots), because a 429 at conversation start fails the run
+  without retry.
 
 In local mode (`AUTOMATION_AGENT_SERVER_URL` unset) PENDING runs have no age
 limit. Watch the backlog with `GET /api/automation/v1/{automation_id}/runs`.
+
+Memory hygiene (following the 2026-12-15 OOMKill of `agent-canvas-0`):
+
+- `OH_CONVERSATION_IDLE_TTL_SECONDS=60`: the eviction loop
+  (`max(60, TTL/2)` s cadence) unloads finished/inactive conversations and
+  frees their resident OpenCode process trio (~350 MiB PSS per ACP session).
+  Evicted conversations re-hydrate from the PVC; a conversation is never
+  evicted while running, while a UI subscriber is attached, or while a
+  conversation-scoped bash command runs.
+- `PYTHONMALLOC=malloc` and `MALLOC_ARENA_MAX=2`: system malloc and bounded
+  glibc arenas for the long-lived Python servers (measured ~1.2 GiB of
+  private PSS), limiting page retention after peaks.
+- Pod memory limit raised from 10 Gi to 12 Gi: the dedicated node has
+  13.4 GiB allocatable (15.2 GiB capacity) and hosts only agent-canvas,
+  oauth2-proxy (128 Mi) and kube-system (~330 Mi of limits), leaving
+  ~1.4 GiB allocatable of margin. Requests stay at 2 Gi, so scheduling is
+  unchanged.
 
 ## ACP agent: OpenCode
 
@@ -296,7 +315,7 @@ the agent they started with.
 Verify before relying on it (not documented upstream): scheduled and
 Slack-triggered automations pick up the ACP agent, `GITHUB_TOKEN` is
 available to OpenCode for `git push` / `gh pr`, and memory stays within the
-10Gi limit at 12 concurrent runs (one extra Node process per conversation).
+12Gi limit at 10 concurrent runs (one extra Node process per conversation).
 Rollback: Settings → Agents → OpenHands.
 
 ## GitHub integration & PR automation

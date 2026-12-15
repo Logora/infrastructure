@@ -99,17 +99,20 @@ config:
     - name: AUTOMATION_MAX_RUN_DURATION
       value: "3600"
     # Conversations simultanées max (UI + automations). Au-delà, 429.
+    # 10 sessions ACP ≈ 3,5 Gio de PSS au plafond, contre ~4,2 Gio à 12.
     - name: OH_MAX_CONCURRENT_RUNS
-      value: "12"
+      value: "10"
     # Runs d'automation simultanés max. Les suivants restent PENDING (sans
     # limite d'âge en mode local) jusqu'à libération d'un créneau. Garde de
-    # la place pour l'UI : un 429 au démarrage fait échouer le run sans retry.
+    # la place pour l'UI (4 slots sur 10) : un 429 au démarrage fait échouer
+    # le run sans retry.
     - name: AUTOMATION_MAX_CONCURRENT_RUNS
-      value: "10"
-    # Runs récupérés par passe du dispatcher ; les admissions restent bornées
-    # par AUTOMATION_MAX_CONCURRENT_RUNS.
-    - name: AUTOMATION_DISPATCHER_BATCH_SIZE
       value: "6"
+    # Runs récupérés par passe du dispatcher ; les admissions restent bornées
+    # par AUTOMATION_MAX_CONCURRENT_RUNS. Borne les rafales d'admission
+    # simultanées observées le 2026-12-15 (3 runs Réconciliateur d'un coup).
+    - name: AUTOMATION_DISPATCHER_BATCH_SIZE
+      value: "3"
     # ── Workspaces automation ────────────────────────────────────────
     # 0 désactive la purge périodique du watchdog : les workspaces des runs
     # terminés normalement sont gardés 24 h pour inspection, puis supprimés
@@ -122,11 +125,22 @@ config:
     # VS Code intégré non utilisé.
     - name: OH_ENABLE_VSCODE
       value: "false"
-    # Éviction des conversations inactives après 5 min (défaut 20 min) ;
-    # elles se réhydratent depuis le PVC. Une conversation active n'est
-    # jamais évincée.
+    # Éviction des conversations inactives après 1 min (défaut 20 min) :
+    # la boucle d'éviction tourne toutes les max(60, TTL/2) s et libère le
+    # trio de processus OpenCode résident (~350 Mio PSS par session ACP)
+    # des conversations finies ou inactives. Elles se réhydratent depuis le
+    # PVC. Une conversation active, avec un subscriber UI, ou avec un bash
+    # en cours n'est jamais évincée.
     - name: OH_CONVERSATION_IDLE_TTL_SECONDS
-      value: "300"
+      value: "60"
+    # Allocateur des processus Python long-lived (agent-server, uvicorn,
+    # ~1,2 Gio de PSS privés mesurés) : malloc système plutôt que pymalloc,
+    # et arènes glibc bornées à 2, pour limiter la rétention de pages après
+    # les pics. Efficacité mesurée en PSS après déploiement (voir PR).
+    - name: PYTHONMALLOC
+      value: "malloc"
+    - name: MALLOC_ARENA_MAX
+      value: "2"
     # ── Worktrees de conversation ────────────────────────────────────
     # Environnement « worktree » : chaque conversation travaille dans
     # <racine>/<id>/<repo>, sur la branche de la conversation. Le défaut
@@ -193,7 +207,10 @@ resources:
     ephemeral-storage: 2Gi
   limits:
     cpu: "4"
-    # Nœud 16 Go (14,1 Gi allocatable, ~3 Gi hors pod) : 10Gi laisse ~1 Gi
-    # de marge.
-    memory: 10Gi
+    # Nœud 16 Go : 15,2 Gio de capacité, 13,4 Gio allouables mesurés
+    # (réserves kube-system incluses). Seuls agent-canvas, oauth2-proxy
+    # (128 Mio) et kube-system (~330 Mio de limites) tournent sur ce nœud :
+    # 12 Gio laisse ~1,4 Gio allouables de marge. Les requests restent à
+    # 2 Gio, donc l'ordonnancement est inchangé.
+    memory: 12Gi
     ephemeral-storage: 10Gi
