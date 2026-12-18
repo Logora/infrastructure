@@ -1,0 +1,73 @@
+# Purge nocturne des ateliers de jobs de la machine à états (Agent Canvas).
+#
+# Rythme quotidien : chaque job laisse un clone complet (`.git`, `node_modules`,
+# `.venv` : jusqu'à ~150 000 fichiers) dans
+# `~/.openhands/workspaces/machine-jobs/`. Ce sont les inodes, pas les octets,
+# qui saturent le PVC de 20 Gi partagé avec `agent-canvas/`. Le script ne garde
+# que `resultat.json` (politique dans machine-jobs-configmap.yaml).
+#
+# Même RBAC que openhands-cleanup (pods/exec) via le même ServiceAccount :
+# le script tourne DANS agent-canvas-0 et ne monte jamais le PVC depuis un
+# second pod (pas de contention SQLite/ext4).
+#
+# DRY_RUN=1 pour un simple inventaire, sans suppression. Test :
+# kubectl create job --from=cronjob/openhands-cleanup-machine-jobs \
+#   -n openhands openhands-cleanup-machine-jobs-manual
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: openhands-cleanup-machine-jobs
+  namespace: openhands
+  labels:
+    app: openhands-cleanup
+spec:
+  # Après les purges conversation-worktrees (04:00), bash_events (04:30) et
+  # monitor-workspaces (05:15), pour ne jamais en chevaucher deux.
+  schedule: "45 5 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      # Suppression de centaines de milliers de fichiers sur volume réseau : marge
+      # pour la première passe.
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: openhands-cleanup
+        spec:
+          serviceAccountName: openhands-cleanup
+          restartPolicy: OnFailure
+          nodeSelector:
+            node-role.openhands.infra: "true"
+          tolerations:
+            - key: openhands
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
+          volumes:
+            - name: scripts
+              configMap:
+                name: openhands-cleanup-machine-jobs
+                defaultMode: 0755
+          containers:
+            - name: cleanup
+              image: docker.io/alpine/k8s:1.32.2
+              imagePullPolicy: IfNotPresent
+              command: ["sh", "/scripts/local.sh"]
+              env:
+                # 0 = suppression réelle ; 1 = inventaire seulement.
+                - name: DRY_RUN
+                  value: "0"
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 128Mi

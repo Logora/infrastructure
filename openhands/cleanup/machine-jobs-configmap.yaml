@@ -1,0 +1,163 @@
+# Script de purge des ateliers de jobs de la machine à états
+# (voir cronjob-machine-jobs.yaml).
+#
+# Contexte :
+# - Le réconciliateur logora-machine (Logora/agent, `machine/`) lance chaque
+#   job (triage, plan, implement, fix_ci, review, recette…) dans un dossier
+#   dédié `~/.openhands/workspaces/machine-jobs/<org>_<repo>_<n>_<kind>_<AAAAMMJJTHHMMSS>/`
+#   qui contient le clone du dépôt (`.git`, `node_modules`, `.venv`…) et
+#   `resultat.json`, le résultat typé du job.
+# - Un clone pèse plusieurs milliers à 150 000 fichiers : ces dossiers ont
+#   saturé les inodes du PVC (1,7 M d'entrées pour 345 jobs) et bloqué
+#   l'agent-server (`OSError: No space left on device`).
+# - Aucun autre CronJob ne les traite : `openhands-cleanup` ne voit que
+#   `automation-runs/`, `-monitor-workspaces` que `monitor-workspaces/`.
+#
+# Politique (conditions cumulatives) :
+#   1. le dossier est un atelier de job : nom terminé par `_AAAAMMJJTHHMMSS`,
+#      ni lien symbolique ni fichier, directement sous ROOT ;
+#   2. le job a plus de CLEAN_AGE_SECONDS (24 h, d'après l'horodatage du nom) ;
+#   3. ni le dossier ni ses entrées directes (`.git`, `repo`…) n'ont été
+#      modifiés depuis 24 h : garde-fou si un job écrit encore ;
+#   4. on supprime tout sauf `resultat.json` ; l'atelier vidé (un fichier) est
+#      supprimé en entier après DELETE_AGE_SECONDS (30 j) ;
+#   5. DRY_RUN=1 : inventaire seul, aucune suppression.
+#
+# Le clone n'est jamais réutilisé : chaque job, y compris `address_review` ou
+# `rebase`, reclone dans son propre dossier. `resultat.json` reste, comme trace
+# de ce que le job a rendu.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openhands-cleanup-machine-jobs
+  namespace: openhands
+  labels:
+    app: openhands-cleanup
+data:
+  local.sh: |
+    #!/bin/sh
+    # Tourne dans le pod CronJob : exécute le script dans agent-canvas-0.
+    set -u
+    kubectl -n openhands exec -i agent-canvas-0 -- \
+      env DRY_RUN="${DRY_RUN:-1}" python3 - < /scripts/cleanup.py
+  cleanup.py: |
+    import os
+    import re
+    import shutil
+    import sys
+    import time
+    from datetime import datetime, timezone
+
+    ROOT = os.environ.get(
+        "ROOT", "/home/openhands/.openhands/workspaces/machine-jobs"
+    )
+    DRY_RUN = os.environ.get("DRY_RUN", "1") == "1"
+    CLEAN_AGE_SECONDS = 24 * 3600
+    DELETE_AGE_SECONDS = 30 * 24 * 3600
+    KEEP = "resultat.json"
+    STAMP = re.compile(r"_(\d{8}T\d{6})$")
+
+
+    def log(message):
+        print(message, flush=True)
+
+
+    def job_time(name):
+        """Epoch du lancement d'après le nom du dossier, ou None."""
+        match = STAMP.search(name)
+        if not match:
+            return None
+        try:
+            parsed = datetime.strptime(match.group(1), "%Y%m%dT%H%M%S")
+        except ValueError:
+            return None
+        return parsed.replace(tzinfo=timezone.utc).timestamp()
+
+
+    def recently_touched(path, cutoff):
+        """True si le dossier ou une entrée directe a été modifié après cutoff.
+
+        Une entrée illisible est supposée vivante : on ne supprime jamais.
+        """
+        try:
+            if os.lstat(path).st_mtime > cutoff:
+                return True
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    if os.lstat(entry.path).st_mtime > cutoff:
+                        return True
+        except OSError:
+            return True
+        return False
+
+
+    def purge(path):
+        """Supprime tout sauf resultat.json. Retourne le nombre d'entrées."""
+        removed = 0
+        with os.scandir(path) as entries:
+            for entry in list(entries):
+                if entry.name == KEEP:
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path)
+                else:
+                    os.unlink(entry.path)
+                removed += 1
+        return removed
+
+
+    def main():
+        if not os.path.isdir(ROOT):
+            log("pas de dossier machine-jobs, rien à faire")
+            return 0
+        now = time.time()
+        clean_cutoff = now - CLEAN_AGE_SECONDS
+        delete_cutoff = now - DELETE_AGE_SECONDS
+        root = os.path.realpath(ROOT)
+        total = cleaned = removed_dirs = skipped = errors = 0
+        for name in sorted(os.listdir(ROOT)):
+            path = os.path.join(ROOT, name)
+            if os.path.islink(path) or not os.path.isdir(path):
+                continue
+            if os.path.dirname(os.path.realpath(path)) != root:
+                log("SKIP (hors racine): %s" % name)
+                continue
+            launched = job_time(name)
+            if launched is None:
+                continue
+            total += 1
+            if launched > clean_cutoff or recently_touched(path, clean_cutoff):
+                skipped += 1
+                continue
+            try:
+                content = [e for e in os.listdir(path) if e != KEEP]
+                if launched < delete_cutoff and not content:
+                    if DRY_RUN:
+                        log("DRY-RUN DELETE DIR: %s" % name)
+                    else:
+                        shutil.rmtree(path)
+                        log("DELETE DIR: %s" % name)
+                    removed_dirs += 1
+                elif content:
+                    if DRY_RUN:
+                        log("DRY-RUN PURGE: %s (%d entrées)" % (name, len(content)))
+                    else:
+                        count = purge(path)
+                        log("PURGE: %s (%d entrées)" % (name, count))
+                    cleaned += 1
+            except OSError as exc:
+                log("ERROR: %s: %s" % (name, exc))
+                errors += 1
+        log(
+            "ateliers: %d, purgés: %d, dossiers supprimés: %d, "
+            "récents ignorés: %d, erreurs: %d"
+            % (total, cleaned, removed_dirs, skipped, errors)
+        )
+        stats = os.statvfs(ROOT)
+        used = stats.f_files - stats.f_ffree
+        log("inodes utilises : %d/%d (%.0f%%)"
+            % (used, stats.f_files, 100.0 * used / stats.f_files))
+        return 0
+
+
+    sys.exit(main())
