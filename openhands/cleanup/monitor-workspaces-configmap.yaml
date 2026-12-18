@@ -32,10 +32,16 @@
 #   4. DRY_RUN=1 : inventaire seul, aucune suppression.
 #
 # git est toujours appelé en lecture seule (`--no-optional-locks`,
-# `-c gc.auto=0`) et sans réseau : jamais de fetch ni de `ls-remote`. Un commit
-# poussé par `git push origin HEAD:<branche>` peut donc apparaître comme non
-# poussé (pas de référence de suivi locale) ; le job garde alors l'atelier.
-# C'est volontaire : mieux vaut conserver un dossier que perdre du travail.
+# `-c gc.auto=0`). Un commit poussé par `git push origin HEAD:<branche>` n'a pas
+# de référence de suivi locale et apparaît donc comme « non poussé » : c'était la
+# cause de dizaines de milliers d'inodes gardés pour rien (ateliers de plus d'un
+# mois, commits déjà sur GitHub). Avant de garder un atelier pour ce motif, le job
+# demande donc au remote lui-même s'il possède chaque commit
+# (`git fetch --dry-run <remote> <sha>`, avec les identifiants déjà configurés
+# dans le clone : aucun jeton supplémentaire, rien n'est écrit). Réponse positive
+# pour tous les commits : le dépôt compte comme poussé. Toute autre issue
+# (commit absent, réseau, authentification, timeout, trop de commits) : l'atelier
+# est gardé. C'est volontaire : mieux vaut conserver un dossier que perdre du travail.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -70,6 +76,9 @@ data:
     # ConversationExecutionStatus.is_terminal() == {finished, error, stuck}.
     TERMINAL = {"finished", "error", "stuck"}
     MAX_GIT_DEPTH = 2
+    # Vérification des commits « non poussés » auprès du remote (voir l'en-tête).
+    REMOTE_CHECK_TIMEOUT = 60
+    MAX_REMOTE_CHECKS = 20
 
 
     def log(message):
@@ -192,6 +201,43 @@ data:
         return result.returncode, result.stdout.strip()
 
 
+    def on_remote(repo, remotes, shas):
+        """True si un remote du dépôt possède chacun des commits `shas`.
+
+        `git fetch --dry-run <remote> <sha>` ne modifie rien ; GitHub accepte un
+        SHA atteignable depuis une de ses références (branche, PR fermée ou non).
+        Tout échec vaut « on ne sait pas » (False) : l'atelier est gardé.
+        """
+        if not shas or len(shas) > MAX_REMOTE_CHECKS:
+            return False
+        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+        for sha in shas:
+            found = False
+            for remote in remotes:
+                command = [
+                    "git", "-c", "safe.directory=*", "--no-optional-locks",
+                    "-C", repo, "-c", "core.fsmonitor=false", "-c", "gc.auto=0",
+                    "fetch", "--dry-run", "--no-tags", remote, sha,
+                ]
+                try:
+                    result = subprocess.run(
+                        command,
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=REMOTE_CHECK_TIMEOUT,
+                        env=env,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                if result.returncode == 0:
+                    found = True
+                    break
+            if not found:
+                return False
+        return True
+
+
     def git_repos(path):
         """Répertoires git sous path, profondeur maximale MAX_GIT_DEPTH.
 
@@ -271,13 +317,16 @@ data:
             # (checkout d'un SHA après `git fetch origin pull/N/head`), et ses
             # commits n'appartiennent alors à aucune branche.
             code, unpushed = git(repo, "log", "--all", "--not", "--remotes",
-                                 "--format=%h")
+                                 "--format=%H")
             if code != 0:
                 return "git-illisible%s" % label
             if unpushed:
-                if remotes:
+                if not remotes:
+                    return "git-sans-remote-avec-commits%s" % label
+                # Pas de référence de suivi ne veut pas dire « pas poussé » :
+                # on interroge le remote avant de garder l'atelier.
+                if not on_remote(repo, remotes.split(), unpushed.split()):
                     return "git-commit-non-pousse%s" % label
-                return "git-sans-remote-avec-commits%s" % label
         return None
 
 
