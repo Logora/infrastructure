@@ -1,0 +1,75 @@
+# Purge toutes les 2 h des ateliers de jobs de la machine à états (Agent Canvas).
+#
+# Rythme : toutes les 2 h, car chaque job laisse un clone complet (`.git`, `node_modules`,
+# `.venv` : jusqu'à ~150 000 fichiers) dans
+# `~/.openhands/workspaces/machine-jobs/` (jusqu'à ~0,7 M d'inodes les jours
+# chargés, pour ~0,4 M d'inodes libres). Ce sont les inodes, pas les octets,
+# qui saturent le PVC de 20 Gi partagé avec `agent-canvas/` : un passage
+# quotidien avec 24 h de rétention ne tiendrait pas. Le script ne garde
+# que `resultat.json` (politique dans machine-jobs-configmap.yaml).
+#
+# Même RBAC que openhands-cleanup (pods/exec) via le même ServiceAccount :
+# le script tourne DANS agent-canvas-0 et ne monte jamais le PVC depuis un
+# second pod (pas de contention SQLite/ext4).
+#
+# DRY_RUN=1 pour un simple inventaire, sans suppression. Test :
+# kubectl create job --from=cronjob/openhands-cleanup-machine-jobs \
+#   -n openhands openhands-cleanup-machine-jobs-manual
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: openhands-cleanup-machine-jobs
+  namespace: openhands
+  labels:
+    app: openhands-cleanup
+spec:
+  # Minute 20 des heures paires : entre conversation-worktrees (04:00) et
+  # bash_events (04:30), et loin de monitor-workspaces (05:15).
+  schedule: "20 */2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      # Passage courant : quelques dizaines de dossiers. La marge couvre une
+      # première passe de centaines de milliers de fichiers sur volume réseau.
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: openhands-cleanup
+        spec:
+          serviceAccountName: openhands-cleanup
+          restartPolicy: OnFailure
+          nodeSelector:
+            node-role.openhands.infra: "true"
+          tolerations:
+            - key: openhands
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
+          volumes:
+            - name: scripts
+              configMap:
+                name: openhands-cleanup-machine-jobs
+                defaultMode: 0755
+          containers:
+            - name: cleanup
+              image: docker.io/alpine/k8s:1.32.2
+              imagePullPolicy: IfNotPresent
+              command: ["sh", "/scripts/local.sh"]
+              env:
+                # 0 = suppression réelle ; 1 = inventaire seulement.
+                - name: DRY_RUN
+                  value: "0"
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 128Mi

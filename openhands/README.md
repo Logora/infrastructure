@@ -1,6 +1,6 @@
 # OpenHands (Agent Canvas) on Kubernetes
 
-This folder contains everything needed to deploy **Agent Canvas 1.54.0** — the
+This folder contains everything needed to deploy **Agent Canvas 1.55.0** — the
 self-hosted, single-tenant OpenHands deployment (web UI + agent-server +
 automations in one all-in-one image) — on Kubernetes, protected in front by
 **oauth2-proxy** authenticating against a **GitHub organization**.
@@ -58,6 +58,14 @@ A dir is deleted only when no existing conversation uses it (its
 non-terminal conversation), nothing changed for 7 days, and every git repo
 inside it (root plus two levels) is clean, has no stash and no unpushed commit.
 `DRY_RUN=1` only prints the inventory.
+
+`openhands-cleanup-machine-jobs` (every 2 h) purges the job workspaces of
+the state machine (Logora/agent `machine/`),
+`~/.openhands/workspaces/machine-jobs/<org>_<repo>_<n>_<kind>_<YYYYMMDDTHHMMSS>/`.
+Each holds a full clone (up to ~150 000 files) plus `resultat.json`. Once a job
+is older than 6 h (from the timestamp in its name) and neither the dir nor its
+direct entries changed for 6 h, everything except `resultat.json` is deleted;
+the emptied dir is removed after 30 days. `DRY_RUN=1` only prints the inventory.
 
 ### Conversation worktrees
 
@@ -184,7 +192,7 @@ There is **no published Helm repo** — the chart lives in the OpenHands
 source tree. Clone it and install from the local path:
 
 ```bash
-git clone --branch v1.54.0 --depth 1 \
+git clone --branch v1.55.0 --depth 1 \
   https://github.com/OpenHands/OpenHands.git
 cd OpenHands
 
@@ -425,7 +433,9 @@ kubectl label node <node-name> node-role.openhands.infra-
   is deleted) and abandoned workspaces (unreferenced, idle 7 days, clean git)
   are purged daily by `openhands-cleanup-bash-events`. Conversations reference
   workspaces in their `events/*.json` too, not only `meta.json`: any
-  correlation must read both. `monitor-workspaces/` is purged nightly:
+  correlation must read both. `machine-jobs/` (state-machine job clones) is purged every 2 h by
+  `openhands-cleanup-machine-jobs`; this is the usual cause of inode exhaustion
+  when it stops running. `monitor-workspaces/` is purged nightly:
   ```bash
   kubectl create job --from=cronjob/openhands-cleanup-monitor-workspaces \
     -n openhands openhands-cleanup-monitor-workspaces-manual
