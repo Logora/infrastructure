@@ -16,9 +16,9 @@
 # Politique (conditions cumulatives) :
 #   1. le dossier est un atelier de job : nom terminé par `_AAAAMMJJTHHMMSS`,
 #      ni lien symbolique ni fichier, directement sous ROOT ;
-#   2. le job a plus de CLEAN_AGE_SECONDS (24 h, d'après l'horodatage du nom) ;
+#   2. le job a plus de CLEAN_AGE_SECONDS (6 h, d'après l'horodatage du nom) ;
 #   3. ni le dossier ni ses entrées directes (`.git`, `repo`…) n'ont été
-#      modifiés depuis 24 h : garde-fou si un job écrit encore ;
+#      modifiés depuis 6 h : garde-fou si un job écrit encore ;
 #   4. on supprime tout sauf `resultat.json` ; l'atelier vidé (un fichier) est
 #      supprimé en entier après DELETE_AGE_SECONDS (30 j) ;
 #   5. DRY_RUN=1 : inventaire seul, aucune suppression.
@@ -52,7 +52,7 @@ data:
         "ROOT", "/home/openhands/.openhands/workspaces/machine-jobs"
     )
     DRY_RUN = os.environ.get("DRY_RUN", "1") == "1"
-    CLEAN_AGE_SECONDS = 24 * 3600
+    CLEAN_AGE_SECONDS = 6 * 3600
     DELETE_AGE_SECONDS = 30 * 24 * 3600
     KEEP = "resultat.json"
     STAMP = re.compile(r"_(\d{8}T\d{6})$")

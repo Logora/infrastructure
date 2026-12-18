@@ -1,9 +1,11 @@
-# Purge nocturne des ateliers de jobs de la machine à états (Agent Canvas).
+# Purge toutes les 2 h des ateliers de jobs de la machine à états (Agent Canvas).
 #
-# Rythme quotidien : chaque job laisse un clone complet (`.git`, `node_modules`,
+# Rythme : toutes les 2 h, car chaque job laisse un clone complet (`.git`, `node_modules`,
 # `.venv` : jusqu'à ~150 000 fichiers) dans
-# `~/.openhands/workspaces/machine-jobs/`. Ce sont les inodes, pas les octets,
-# qui saturent le PVC de 20 Gi partagé avec `agent-canvas/`. Le script ne garde
+# `~/.openhands/workspaces/machine-jobs/` (jusqu'à ~0,7 M d'inodes les jours
+# chargés, pour ~0,4 M d'inodes libres). Ce sont les inodes, pas les octets,
+# qui saturent le PVC de 20 Gi partagé avec `agent-canvas/` : un passage
+# quotidien avec 24 h de rétention ne tiendrait pas. Le script ne garde
 # que `resultat.json` (politique dans machine-jobs-configmap.yaml).
 #
 # Même RBAC que openhands-cleanup (pods/exec) via le même ServiceAccount :
@@ -21,17 +23,17 @@ metadata:
   labels:
     app: openhands-cleanup
 spec:
-  # Après les purges conversation-worktrees (04:00), bash_events (04:30) et
-  # monitor-workspaces (05:15), pour ne jamais en chevaucher deux.
-  schedule: "45 5 * * *"
+  # Minute 20 des heures paires : entre conversation-worktrees (04:00) et
+  # bash_events (04:30), et loin de monitor-workspaces (05:15).
+  schedule: "20 */2 * * *"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
   jobTemplate:
     spec:
       backoffLimit: 1
-      # Suppression de centaines de milliers de fichiers sur volume réseau : marge
-      # pour la première passe.
+      # Passage courant : quelques dizaines de dossiers. La marge couvre une
+      # première passe de centaines de milliers de fichiers sur volume réseau.
       activeDeadlineSeconds: 1800
       template:
         metadata:
